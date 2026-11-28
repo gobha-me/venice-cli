@@ -21,7 +21,7 @@ class TestMemoryUnhappyPaths(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="venice-memory-unhappy-")
         self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        self.root = Path(temporary.name).resolve()
         self.root.chmod(0o700)
         self.project = self.root / "project"
         self.project.mkdir()
