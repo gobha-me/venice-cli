@@ -10,6 +10,9 @@ from pathlib import Path
 from unittest import mock
 
 from scripts.tool_fit import run as tool_fit
+from venice import cli
+from venice.client import VeniceClient
+from venice.commands import chat
 
 
 TASKS = [
@@ -112,6 +115,84 @@ class TestToolFitHarness(unittest.TestCase):
         report = json.loads((path / "report.json").read_text(encoding="utf-8"))
         return path, report
 
+    def test_harness_budget_and_reports_through_chat_cli(self):
+        client = VeniceClient("test-fake-key", base_url="https://venice.example.test")
+        catalog = {"data": [{
+            "id": "probe-model",
+            "model_spec": {
+                "traits": ["default"],
+                "capabilities": {"supportsFunctionCalling": True},
+                "availableContextTokens": 10_000,
+                "pricing": {"input": {"usd": 2}, "output": {"usd": 5}},
+            },
+        }]}
+        completion = {
+            "choices": [{
+                "message": {"content": json.dumps(self.answers)},
+                "finish_reason": "stop",
+            }],
+            "usage": {"prompt_tokens": 200, "completion_tokens": 50},
+        }
+        replies = {("GET", "/models"): catalog, ("POST", "/chat/completions"): completion}
+
+        def request(method, path, **kwargs):
+            return 200, "application/json", json.dumps(replies[(method, path)]).encode("utf-8")
+
+        def run_command(command, *, input=None, **kwargs):
+            if Path(command[0]).name == "gh":
+                return self.run_command(command, input=input, **kwargs)
+            self.assertEqual(Path(command[0]).name, "venice")
+            out = io.StringIO()
+            with mock.patch("sys.stdin", io.StringIO(input)), contextlib.redirect_stdout(out):
+                status = cli.main(command[1:])
+            if status:
+                raise subprocess.CalledProcessError(status, command)
+            return subprocess.CompletedProcess(command, status, stdout=out.getvalue())
+
+        def run_with_cap(cap):
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                status = tool_fit.main([
+                    "--output-dir", str(self.output), "--tasks", str(self.tasks),
+                    "--max-spend", cap, "--max-tokens", "1000",
+                ])
+            return status, out.getvalue().strip(), err.getvalue()
+
+        with mock.patch.object(tool_fit.subprocess, "run", side_effect=run_command), \
+                mock.patch.object(chat, "build_client_from_auth", return_value=client), \
+                mock.patch.object(chat._openai, "import_openai", return_value=object()), \
+                mock.patch.object(chat.userconfig, "load_config", return_value={}), \
+                mock.patch.object(chat._index, "discover_store", return_value=None), \
+                mock.patch.object(client, "request", side_effect=request) as transport:
+            status, out, err = run_with_cap("0.025")
+            self.assertEqual(status, 0, err)
+            path = Path(out)
+            self.assertEqual(path.parent, self.output)
+            report = json.loads((path / "report.json").read_text(encoding="utf-8"))
+            self.assertEqual(report["cost_upper_bound_usd"], 0.025)
+            self.assertEqual(report["effective_max_spend_usd"], 0.025)
+            self.assertAlmostEqual(report["usage"]["billed_total"], 0.00065)
+            self.assertIn("Estimated completion spend $0.00065 USD.",
+                          (path / "report.md").read_text(encoding="utf-8"))
+            self.assertTrue((path / "drafts" / "batch-image-export.md").is_file())
+            self.assertEqual([call.args for call in transport.call_args_list],
+                             [("GET", "/models"), ("POST", "/chat/completions")])
+            posted = transport.call_args.kwargs["json_body"]
+            self.assertEqual(posted["max_tokens"], 1000)
+            self.assertEqual(posted["tool_choice"], "none")
+            self.assertIn(TASKS[0]["success_hint"], posted["messages"][1]["content"])
+
+            for cap in ("0.024999", "0.0249999999999999999"):
+                with self.subTest(cap=cap):
+                    transport.reset_mock()
+                    status, out, err = run_with_cap(cap)
+                    self.assertNotIn(("POST", "/chat/completions"),
+                                     [call.args for call in transport.call_args_list])
+                    self.assertNotEqual(status, 0)
+                    self.assertEqual(out, "")
+                    self.assertIn("--max-spend", err)
+                    self.assertEqual(list(self.output.iterdir()), [path])
+
     def test_writes_reports_and_one_local_draft_per_new_gap(self):
         self.issues = [
             {"title": "Access the archive", "body": "<!-- tool-fit-gap: archive-reader -->"},
@@ -207,6 +288,22 @@ class TestToolFitHarness(unittest.TestCase):
         expected = ["batch-image-export", "offline-preview", "project-index"]
         self.assertCountEqual([draft["key"] for draft in report["draft_issues"]], expected)
         self.assertCountEqual([file.stem for file in (path / "drafts").iterdir()], expected)
+
+    def test_indented_issue_markers_follow_markdown_code_boundary(self):
+        for indent in range(5):
+            with self.subTest(indent=indent):
+                marker = " " * indent + "<!-- tool-fit-gap: archive-reader -->"
+                self.issues = [{
+                    "title": "Access the archive",
+                    "body": "Need access.\n\n" + marker,
+                }]
+
+                path, report = self.read_report()
+
+                expect_draft = indent == 4
+                self.assertEqual("archive-reader" in {row["key"] for row in report["draft_issues"]},
+                                 expect_draft)
+                self.assertEqual((path / "drafts" / "archive-reader.md").exists(), expect_draft)
 
     def test_unicode_line_separators_in_open_issues_do_not_break_deduplication(self):
         self.issues = [

@@ -75,6 +75,23 @@ class TestToolFitBudget(unittest.TestCase):
         self.assertIn("--max-spend", error)
         self.client.post_json.assert_not_called()
 
+    def test_decimal_cap_below_bound_is_not_rounded_up(self):
+        # This cap and the $0.212992 quote collapse to the same float.
+        cap = "0.212991999999999999999"
+        for flag, options in (
+            ("--max-spend", ("--max-spend", cap)),
+            ("--session-max-spend", ("--max-spend", "1", "--session-max-spend", cap)),
+        ):
+            with self.subTest(flag=flag):
+                self.client.post_json.reset_mock()
+                status, output, error = self.invoke("--max-tokens", "4096", *options)
+
+                self.assertEqual(self.client.post_json.call_count, 0,
+                                 "a below-bound cap must block the completion")
+                self.assertNotEqual(status, 0)
+                self.assertEqual(output, "")
+                self.assertIn(flag, error)
+
     def test_lower_session_cap_blocks_before_completion_even_with_yes(self):
         for config, options in (
             ({}, ("--session-max-spend", "0.212991")),
