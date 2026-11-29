@@ -339,6 +339,28 @@ class AudioPlayerBoundaryTests(unittest.TestCase):
         )
         self.assertFalse(unexpected_call.exists())
 
+    @unittest.skipUnless(sys.platform == "linux", "requires non-UTF-8 path support")
+    def test_fallback_player_in_non_utf8_path_directory_reports_its_exit(self):
+        raw_bin = self.root / os.fsdecode(b"more player tools \xff")
+        raw_bin.mkdir()
+        self.install_player("aplay", status=46).rename(raw_bin / "aplay")
+        self.install_player("paplay", executable=False)
+        self.install_player("ffplay")
+        search_path = os.pathsep.join((str(self.bin), str(raw_bin)))
+
+        with (
+            patch.dict(os.environ, {"PATH": search_path}),
+            contextlib.redirect_stderr(io.StringIO()) as errors,
+        ):
+            selected, _ = audio_player.find_player()
+            self.assertEqual(selected, "aplay")
+            self.assertIs(audio_player.play(self.audio), False)
+
+        self.assertEqual(errors.getvalue(), f"aplay exited 46; saved to {self.audio}\n")
+        self.assertEqual(
+            self.recorded_call(), {"player": "aplay", "argv": ["-q", str(self.audio)]}
+        )
+
     def test_path_entry_with_symlink_and_parent_selects_physical_player(self):
         physical_bin = self.root / "physical player tools"
         child = physical_bin / "child"
@@ -1325,6 +1347,30 @@ class AudioPlayerBoundaryTests(unittest.TestCase):
         self.assertEqual(result.stdout, "False\n")
         self.assertEqual(
             result.stderr,
+            f"playback aborted ({launch_error}); file is at {self.audio}\n",
+        )
+        self.assertFalse(self.record.exists())
+        self.assertEqual(self.audio.read_bytes(), saved_audio)
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux exec reports ELOOP")
+    def test_recursive_interpreter_reports_launch_failure_without_fallback(self):
+        self.install_player("aplay")  # Only aplay can write the invocation record.
+        interpreter = self.root / "loop-player-interpreter"
+        player = self.bin / "paplay"
+        # Exec follows the real script interpreters until it detects recursion.
+        for script in (player, interpreter):
+            script.write_text("#!./loop-player-interpreter\n", encoding="utf-8")
+            script.chmod(0o755)
+        saved_audio = self.audio.read_bytes()
+        self.addCleanup(os.chdir, Path.cwd())
+        os.chdir(self.root)
+
+        with contextlib.redirect_stderr(io.StringIO()) as errors:
+            self.assertIs(audio_player.play(self.audio), False)
+
+        launch_error = OSError(errno.ELOOP, os.strerror(errno.ELOOP), "paplay")
+        self.assertEqual(
+            errors.getvalue(),
             f"playback aborted ({launch_error}); file is at {self.audio}\n",
         )
         self.assertFalse(self.record.exists())
