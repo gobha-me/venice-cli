@@ -21,7 +21,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Optional
 
-from .. import _numeric, _redact, auth, userconfig
+from .. import _numeric, _redact, auth, config, userconfig
 from ..client import VeniceAPIError, build_client_from_auth
 from . import (
     _agent,
@@ -764,10 +764,15 @@ def _tool_fit_quote(models, model, max_tokens) -> Optional[Decimal]:
     return max(base_quote, extended_quote)
 
 
-def _tool_fit_coding_tools(code_args, client, models, model, doc):
+def _tool_fit_coding_tools(code_args, client, models, doc):
+    root = os.path.realpath(code_args.root or os.environ.get(config.ENV_CODE_ROOT) or os.getcwd())
+    if not os.path.isdir(root):
+        print(f"chat tool-fit: coding root is not a directory: {root}", file=sys.stderr)
+        return []
+
     code_model, rc = _models.resolve_model(
-        code_args.model or _models.default_model(models) or model,
-        models, label="chat tool-fit", noun="coding model",
+        code_args.model, models, label="chat tool-fit", noun="coding model",
+        config_key="defaults.code.model",
     )
     if rc is not None:
         return []
@@ -780,7 +785,6 @@ def _tool_fit_coding_tools(code_args, client, models, model, doc):
     if not ok:
         return []
 
-    root = os.getcwd()
     coding_tools = _code.code_tools(
         root, client, assets=bool(code_args.assets), config=doc,
         memory=bool(code_args.planner),
@@ -808,17 +812,17 @@ def _tool_fit_coding_tools(code_args, client, models, model, doc):
     return coding_tools
 
 
-def _tool_fit_tools(args, chat_tools, client, models, model):
+def _tool_fit_tools(args, chat_tools, client, models):
     """Assemble the available probe schemas before applying an explicit subset."""
     tools = {tool.name: tool for tool in chat_tools}
     doc = userconfig.load_config()
     code_args = SimpleNamespace(
-        model=None, assets=None, planner=None, scout=None, spawn=None,
+        model=None, root=None, assets=None, planner=None, scout=None, spawn=None,
         web_search=None, web_search_model=None, compact_loss_policy=None,
     )
     userconfig.apply_defaults(code_args, "code", doc)
     userconfig.apply_literals(code_args, compact_loss_policy="evidence")
-    coding_tools = _tool_fit_coding_tools(code_args, client, models, model, doc)
+    coding_tools = _tool_fit_coding_tools(code_args, client, models, doc)
     for tool in coding_tools:
         tools.setdefault(tool.name, tool)
     if args.compact_loss_policy == "evidence" or (
@@ -865,7 +869,7 @@ def _run_tool_fit(args, message: str) -> int:
         with _tools_session(args, client, models, model) as (chat_tools, rc):
             if chat_tools is None:
                 return rc or 2
-            tools = _tool_fit_tools(args, chat_tools, client, models, model)
+            tools = _tool_fit_tools(args, chat_tools, client, models)
             if not tools:
                 print("chat: tool-fit has no available tool schemas", file=sys.stderr)
                 return 2
