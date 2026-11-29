@@ -936,6 +936,30 @@ class AudioPlayerBoundaryTests(unittest.TestCase):
         )
         self.assertFalse(self.record.exists())
 
+    @unittest.skipUnless(sys.platform == "linux", "Linux exec reports ETXTBSY")
+    def test_busy_player_fails_without_fallback_and_works_after_writer_closes(self):
+        player = self.install_player("aplay")
+        self.install_player("ffplay")
+        errors = io.StringIO()
+
+        with player.open("r+b"), contextlib.redirect_stderr(errors):
+            self.assertIs(audio_player.play(self.audio), False)
+
+        launch_error = OSError(errno.ETXTBSY, os.strerror(errno.ETXTBSY), "aplay")
+        self.assertEqual(
+            errors.getvalue(),
+            f"playback aborted ({launch_error}); file is at {self.audio}\n",
+        )
+        self.assertFalse(self.record.exists())
+
+        with contextlib.redirect_stderr(io.StringIO()) as errors:
+            self.assertIs(audio_player.play(self.audio), True)
+
+        self.assertEqual(errors.getvalue(), "")
+        self.assertEqual(
+            self.recorded_call(), {"player": "aplay", "argv": ["-q", str(self.audio)]}
+        )
+
     def test_unusable_interpreter_returns_false_and_preserves_saved_audio(self):
         self.install_player("aplay")
         player = self.bin / "paplay"
@@ -1182,6 +1206,26 @@ class AudioPlayerBoundaryTests(unittest.TestCase):
         self.assertIsNone(audio_player.find_player())
         self.assertIs(audio_player.has_player(), False)
         with contextlib.redirect_stderr(io.StringIO()) as errors:
+            self.assertIs(audio_player.play(self.audio), False)
+
+        self.assertEqual(
+            errors.getvalue(),
+            f"no audio player found (tried {'/'.join(PLAYERS)})\n"
+            f"saved to {self.audio}; play manually with your preferred tool.\n",
+        )
+        self.assertFalse(self.record.exists())
+
+    def test_explicitly_empty_path_does_not_search_the_working_directory(self):
+        self.install_player("paplay").rename(self.root / "paplay")
+        self.addCleanup(os.chdir, Path.cwd())
+        os.chdir(self.root)
+
+        with (
+            patch.dict(os.environ, {"PATH": ""}),
+            contextlib.redirect_stderr(io.StringIO()) as errors,
+        ):
+            self.assertIsNone(audio_player.find_player())
+            self.assertIs(audio_player.has_player(), False)
             self.assertIs(audio_player.play(self.audio), False)
 
         self.assertEqual(
