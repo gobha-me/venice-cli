@@ -352,6 +352,33 @@ class AudioPlayerBoundaryTests(unittest.TestCase):
         self.assertEqual(result.stderr, f"paplay exited 7; saved to {self.audio}\n")
         self.assertFalse(self.record.exists())
 
+    def test_nonzero_player_exit_leaves_piped_input_available_to_caller(self):
+        player = self.bin / "paplay"
+        player.write_text("#!/bin/sh\nIFS= read -r line\nexit 19\n", encoding="utf-8")
+        player.chmod(0o755)
+        pending_input = "pending CLI input\n"
+        probe = (
+            "import sys\n"
+            "from pathlib import Path\n"
+            "from venice import audio_player\n"
+            "print(repr(audio_player.play(Path(sys.argv[1]))))\n"
+            "sys.stdout.write(sys.stdin.read())\n"
+        )
+        import_root = Path(audio_player.__file__).resolve().parents[1]
+
+        result = subprocess.run(
+            [sys.executable, "-c", probe, str(self.audio)],
+            env={**os.environ, "PYTHONPATH": str(import_root)},
+            input=pending_input,
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=10,
+        )
+
+        self.assertEqual(result.stdout, f"False\n{pending_input}")
+        self.assertEqual(result.stderr, f"paplay exited 19; saved to {self.audio}\n")
+
     def test_nonzero_fallback_exit_preserves_audio_and_runs_only_selected_player(self):
         self.install_player("aplay", status=255)
         unexpected_call = self.root / "unexpected ffplay invocation"
@@ -633,6 +660,35 @@ class AudioPlayerBoundaryTests(unittest.TestCase):
         self.assertEqual(result.stderr, "")
         self.assertEqual(
             self.recorded_call(), {"player": "paplay", "argv": [str(self.audio)]}
+        )
+
+    def test_relative_path_lookup_follows_changes_to_working_directory(self):
+        self.install_player("paplay")
+        second_directory = self.root / "second working directory"
+        second_bin = second_directory / self.bin.name
+        second_bin.mkdir(parents=True)
+        self.install_player("aplay", status=27).rename(second_bin / "aplay")
+        self.addCleanup(os.chdir, Path.cwd())
+
+        with patch.dict(os.environ, {"PATH": self.bin.name}):
+            os.chdir(self.root)
+            selected, _ = audio_player.find_player()
+            self.assertEqual(selected, "paplay")
+            self.assertIs(audio_player.play(self.audio), True)
+            self.assertEqual(
+                self.recorded_call(), {"player": "paplay", "argv": [str(self.audio)]}
+            )
+
+            os.chdir(second_directory)
+            selected, _ = audio_player.find_player()
+            self.assertEqual(selected, "aplay")
+            errors = io.StringIO()
+            with contextlib.redirect_stderr(errors):
+                self.assertIs(audio_player.play(self.audio), False)
+
+        self.assertEqual(errors.getvalue(), f"aplay exited 27; saved to {self.audio}\n")
+        self.assertEqual(
+            self.recorded_call(), {"player": "aplay", "argv": ["-q", str(self.audio)]}
         )
 
     def test_fallback_players_receive_exact_arguments_for_spaced_audio_path(self):
