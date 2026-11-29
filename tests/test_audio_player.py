@@ -1353,6 +1353,34 @@ class AudioPlayerBoundaryTests(unittest.TestCase):
             self.recorded_call(), {"player": target_name, "argv": [str(self.audio)]}
         )
 
+    def test_player_symlink_is_rechecked_when_its_target_becomes_a_pipe(self):
+        target = self.install_player("local player implementation")
+        (self.bin / "paplay").symlink_to(target.name)
+        self.install_player("aplay", status=56)
+
+        selected, _ = audio_player.find_player()
+        self.assertEqual(selected, "paplay")
+        self.assertIs(audio_player.play(self.audio), True)
+        self.assertEqual(
+            self.recorded_call(), {"player": target.name, "argv": [str(self.audio)]}
+        )
+        self.record.unlink()
+
+        replacement = self.bin / "replacement pipe"
+        os.mkfifo(replacement)
+        replacement.chmod(0o755)
+        replacement.replace(target)
+
+        selected, _ = audio_player.find_player()
+        self.assertEqual(selected, "aplay")
+        with contextlib.redirect_stderr(io.StringIO()) as errors:
+            self.assertIs(audio_player.play(self.audio), False)
+
+        self.assertEqual(errors.getvalue(), f"aplay exited 56; saved to {self.audio}\n")
+        self.assertEqual(
+            self.recorded_call(), {"player": "aplay", "argv": ["-q", str(self.audio)]}
+        )
+
     def test_spaces_in_player_and_audio_paths_are_single_arguments(self):
         self.install_player("paplay")
         self.assertIs(audio_player.play(self.audio), True)
