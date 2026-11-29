@@ -255,6 +255,25 @@ class AudioPlayerBoundaryTests(unittest.TestCase):
         self.assertEqual(later_record.read_text(encoding="utf-8"), f"{self.audio}\n")
         self.assertFalse(self.record.exists())
 
+    def test_missing_interpreter_can_leave_a_later_copy_of_the_same_player_usable(self):
+        later = self.root / "more player tools"
+        later.mkdir()
+        self.install_player("paplay").rename(later / "paplay")
+        self.install_player("aplay")
+        broken = self.bin / "paplay"
+        broken.write_text("#!./missing-player-interpreter\n", encoding="utf-8")
+        broken.chmod(0o755)
+
+        result = self.play_from_temp_directory(
+            self.audio, search_path=os.pathsep.join((str(self.bin), str(later)))
+        )
+
+        self.assertEqual(result.stdout, "True\n")
+        self.assertEqual(result.stderr, "")
+        self.assertEqual(
+            self.recorded_call(), {"player": "paplay", "argv": [str(self.audio)]}
+        )
+
     def test_removing_only_player_reports_no_player_and_preserves_audio(self):
         player = self.install_player("aplay")
         saved_audio = self.audio.read_bytes()
@@ -561,6 +580,24 @@ class AudioPlayerBoundaryTests(unittest.TestCase):
         self.assertIs(audio_player.has_player(), False)
         with contextlib.redirect_stderr(io.StringIO()):
             self.assertIs(audio_player.play(self.audio), False)
+
+    def test_player_symlink_loop_is_skipped_and_fallback_failure_is_reported(self):
+        (self.bin / "paplay").symlink_to("loop-target")
+        (self.bin / "loop-target").symlink_to("paplay")
+        self.install_player("aplay", status=29)
+        saved_audio = self.audio.read_bytes()
+        errors = io.StringIO()
+
+        selected, _ = audio_player.find_player()
+        self.assertEqual(selected, "aplay")
+        with contextlib.redirect_stderr(errors):
+            self.assertIs(audio_player.play(self.audio), False)
+
+        self.assertEqual(errors.getvalue(), f"aplay exited 29; saved to {self.audio}\n")
+        self.assertEqual(
+            self.recorded_call(), {"player": "aplay", "argv": ["-q", str(self.audio)]}
+        )
+        self.assertEqual(self.audio.read_bytes(), saved_audio)
 
     def test_player_symlink_becomes_available_when_its_target_is_executable(self):
         target_name = "local player implementation"
