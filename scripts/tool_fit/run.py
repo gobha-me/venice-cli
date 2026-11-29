@@ -39,14 +39,20 @@ Tasks:
 
 
 def load_tasks(path: Path) -> list[dict]:
+    source = path.read_text(encoding="utf-8")
     try:
-        import yaml
-    except ImportError:
-        raise ValueError("install PyYAML with scripts/tool_fit/requirements.txt") from None
-    try:
-        tasks = yaml.safe_load(path.read_text(encoding="utf-8"))
-    except yaml.YAMLError:
-        raise ValueError(f"invalid task YAML in {path}") from None
+        # The bundled task list uses JSON syntax, which is also valid YAML.
+        tasks = json.loads(source)
+    except json.JSONDecodeError:
+        try:
+            import yaml
+        except ImportError:
+            raise ValueError("install PyYAML with scripts/tool_fit/requirements.txt "
+                             "to load task YAML outside JSON syntax") from None
+        try:
+            tasks = yaml.safe_load(source)
+        except yaml.YAMLError:
+            raise ValueError(f"invalid task YAML in {path}") from None
     if not isinstance(tasks, list) or not tasks:
         raise ValueError("tasks must be a nonempty YAML list")
     seen = set()
@@ -190,7 +196,8 @@ def render_markdown(report: dict) -> str:
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, epilog=(
-        "Run from the project to assess. Install scripts/tool_fit/requirements.txt first. "
+        "Run from the project to assess. For task YAML outside JSON syntax, "
+        "install scripts/tool_fit/requirements.txt. "
         "MCP servers follow defaults.chat.mcp unless selected explicitly with --mcp."
     ))
     parser.add_argument("--tasks", type=Path, default=HERE / "tasks.yaml", help="YAML task list")
