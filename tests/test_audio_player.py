@@ -224,6 +224,23 @@ class AudioPlayerBoundaryTests(unittest.TestCase):
         selected, _ = audio_player.find_player()
         self.assertEqual(selected, "aplay")
 
+    def test_only_executable_named_pipe_reports_no_player(self):
+        pipe = self.root / "paplay"
+        os.mkfifo(pipe)
+        pipe.chmod(0o755)
+        search_path = os.pathsep.join((str(self.bin), ""))
+        saved_audio = self.audio.read_bytes()
+
+        result = self.play_from_temp_directory(self.audio, search_path=search_path)
+
+        self.assertEqual(result.stdout, "False\n")
+        self.assertEqual(
+            result.stderr,
+            f"no audio player found (tried {'/'.join(PLAYERS)})\n"
+            f"saved to {self.audio}; play manually with your preferred tool.\n",
+        )
+        self.assertEqual(self.audio.read_bytes(), saved_audio)
+
     def test_executable_socket_is_not_an_available_player(self):
         # Bind by relative name so a long temporary directory fits sockaddr_un.
         self.addCleanup(os.chdir, Path.cwd())
