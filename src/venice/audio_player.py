@@ -1,4 +1,5 @@
 """Detect and invoke a local audio player. Synchronous; non-fatal on failure."""
+import os
 import shutil
 import subprocess
 import sys
@@ -16,9 +17,28 @@ _PLAYERS: List[Tuple[str, Callable[[Path], List[str]]]] = [
 
 
 def find_player() -> Optional[Tuple[str, Callable[[Path], List[str]]]]:
+    if os.name != "posix":
+        for name, builder in _PLAYERS:
+            if shutil.which(name):
+                return name, builder
+        return None
+
+    search_path = os.environ.get("PATH")
+    if search_path is None:
+        try:
+            search_path = os.confstr("CS_PATH")
+        except (AttributeError, ValueError):
+            search_path = os.defpath
+    if not search_path:
+        return None
+
+    directories = search_path.split(os.pathsep)
     for name, builder in _PLAYERS:
-        if shutil.which(name):
-            return name, builder
+        for directory in directories:
+            candidate = os.path.join(directory, name)
+            # Execute bits alone also match special files such as FIFOs.
+            if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+                return name, builder
     return None
 
 
