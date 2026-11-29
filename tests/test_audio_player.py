@@ -919,6 +919,23 @@ class AudioPlayerBoundaryTests(unittest.TestCase):
         self.assertEqual(output.getvalue(), "")
         self.assertFalse(self.record.exists())
 
+    def test_fallback_launch_failure_does_not_try_the_next_player(self):
+        self.install_player("paplay", executable=False)
+        self.install_player("ffplay")  # Only ffplay can write the invocation record.
+        player = self.bin / "aplay"
+        player.write_text("#!/bin/sh/venice-test-interpreter\n", encoding="utf-8")
+        player.chmod(0o755)
+
+        with contextlib.redirect_stderr(io.StringIO()) as errors:
+            self.assertIs(audio_player.play(self.audio), False)
+
+        launch_error = OSError(errno.ENOTDIR, os.strerror(errno.ENOTDIR), "aplay")
+        self.assertEqual(
+            errors.getvalue(),
+            f"playback aborted ({launch_error}); file is at {self.audio}\n",
+        )
+        self.assertFalse(self.record.exists())
+
     def test_unusable_interpreter_returns_false_and_preserves_saved_audio(self):
         self.install_player("aplay")
         player = self.bin / "paplay"
@@ -1068,6 +1085,39 @@ class AudioPlayerBoundaryTests(unittest.TestCase):
         self.assertEqual(result.stderr, f"aplay exited 26; saved to {audio}\n")
         self.assertEqual(
             self.recorded_call(), {"player": "aplay", "argv": ["-q", str(audio)]}
+        )
+
+    def test_fallback_opens_spaced_audio_through_a_symlink_and_parent_entry(self):
+        physical_parent = self.root / "physical parent"
+        child = physical_parent / "child"
+        child.mkdir(parents=True)
+        (self.root / "linked child").symlink_to(child, target_is_directory=True)
+        audio = Path("linked child") / ".." / self.audio.name
+        physical_audio = WAV_BYTES + b"physical parent"
+        (physical_parent / self.audio.name).write_bytes(physical_audio)
+        # The file created by setUp is a different file at the lexical path.
+        player = self.bin / "aplay"
+        player.write_text(
+            _python_launcher(
+                "import json, sys\n"
+                "from pathlib import Path\n"
+                "argv = sys.argv[1:]\n"
+                "data = Path(argv[-1]).read_bytes()\n"
+                f"Path({str(self.record)!r}).write_text("
+                "json.dumps({'argv': argv, 'data': data.hex()}))\n"
+                "raise SystemExit(37)\n"
+            ),
+            encoding="utf-8",
+        )
+        player.chmod(0o755)
+
+        result = self.play_from_temp_directory(audio)
+
+        self.assertEqual(result.stdout, "False\n")
+        self.assertEqual(result.stderr, f"aplay exited 37; saved to {audio}\n")
+        self.assertEqual(
+            self.recorded_call(),
+            {"argv": ["-q", str(audio)], "data": physical_audio.hex()},
         )
 
     def test_fallback_failure_preserves_spaced_unicode_path_spelling(self):
