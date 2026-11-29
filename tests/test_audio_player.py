@@ -221,6 +221,34 @@ class AudioPlayerBoundaryTests(unittest.TestCase):
             {"player": "paplay", "argv": [str(self.audio)]},
         )
 
+    def test_path_entry_with_trailing_space_selects_the_literal_directory(self):
+        spaced_bin = self.bin.with_name(self.bin.name + " ")
+        spaced_bin.mkdir()
+        self.install_player("aplay", status=43).rename(spaced_bin / "aplay")
+        self.install_player("paplay", executable=False).rename(spaced_bin / "paplay")
+        unexpected_call = self.root / "trimmed path invocation"
+        other_player = self.bin / "aplay"
+        other_player.write_text(
+            f"#!/bin/sh\n: > {shlex.quote(str(unexpected_call))}\n",
+            encoding="utf-8",
+        )
+        other_player.chmod(0o755)
+
+        search_path = os.pathsep.join((str(spaced_bin), str(self.bin)))
+        with (
+            patch.dict(os.environ, {"PATH": search_path}),
+            contextlib.redirect_stderr(io.StringIO()) as errors,
+        ):
+            selected, _ = audio_player.find_player()
+            self.assertEqual(selected, "aplay")
+            self.assertIs(audio_player.play(self.audio), False)
+
+        self.assertEqual(errors.getvalue(), f"aplay exited 43; saved to {self.audio}\n")
+        self.assertEqual(
+            self.recorded_call(), {"player": "aplay", "argv": ["-q", str(self.audio)]}
+        )
+        self.assertFalse(unexpected_call.exists())
+
     def test_non_directory_path_entry_does_not_hide_player_failure(self):
         path_file = self.root / "not a directory"
         path_file.touch()
@@ -337,6 +365,22 @@ class AudioPlayerBoundaryTests(unittest.TestCase):
         self.assertEqual(
             errors.getvalue(),
             "no audio player found (tried " + "/".join(PLAYERS) + ")\n"
+            f"saved to {self.audio}; play manually with your preferred tool.\n",
+        )
+
+    def test_only_player_becomes_unavailable_when_execute_permission_is_revoked(self):
+        player = self.install_player("aplay")
+        self.assertIs(audio_player.play(self.audio), True)
+        player.chmod(0o644)
+
+        self.assertIsNone(audio_player.find_player())
+        self.assertIs(audio_player.has_player(), False)
+        with contextlib.redirect_stderr(io.StringIO()) as errors:
+            self.assertIs(audio_player.play(self.audio), False)
+
+        self.assertEqual(
+            errors.getvalue(),
+            f"no audio player found (tried {'/'.join(PLAYERS)})\n"
             f"saved to {self.audio}; play manually with your preferred tool.\n",
         )
 
