@@ -198,10 +198,14 @@ def draft_gaps(results: list[dict], issues: list[dict]) -> list[dict]:
 
 
 def render_markdown(report: dict) -> str:
+    usage = report["usage"]
+    measured = usage.get("total") if usage is not None and not usage.get("unpriced") else None
+    spend = (f"Estimated completion spend ${measured:.6g} USD."
+             if measured is not None else "Completion spend unavailable.")
     lines = ["# Venice tool-fit report", "", f"Model `{report['model']}`", "",
              f"Effective spend cap ${report['effective_max_spend_usd']:.6g} USD. "
              f"Requested spend cap ${report['max_spend_usd']:.6g} USD. "
-             f"Catalog cost bound ${report['cost_upper_bound_usd']:.6g} USD.", "",
+             f"Catalog cost bound ${report['cost_upper_bound_usd']:.6g} USD. {spend}", "",
              "Model assessment of tool schemas. The probe did not execute the tasks.", "",
              "## Task assessments", ""]
     for row in report["results"]:

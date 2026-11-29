@@ -794,7 +794,7 @@ def _tool_fit_coding_tools(code_args, client, models, doc):
         return []
 
     coding_tools = _code.code_tools(
-        root, client, assets=bool(code_args.assets), config=doc,
+        root, client, include_search=True, assets=bool(code_args.assets), config=doc,
         memory=bool(code_args.planner),
     )
 
@@ -821,13 +821,13 @@ def _tool_fit_coding_tools(code_args, client, models, doc):
 
 
 def _tool_fit_tools(args, chat_tools, client, models, model):
-    """Assemble the available probe schemas before applying an explicit subset."""
-    tools = {tool.name: tool for tool in chat_tools}
+    """Return the probe schemas and their membership in each command."""
+    chat_tools = {tool.name: tool for tool in chat_tools}
     if (args.web_search in ("on", "auto")
             and _agent.supports_web_search(models, model) is not False):
         # Represent chat's native search as a schema. The probe keeps it off on the wire.
         search = _code.web_search_tool(None, model, models=models, mode=args.web_search)
-        tools.setdefault(search.name, search)
+        chat_tools.setdefault(search.name, search)
     doc = userconfig.load_config()
     code_args = SimpleNamespace(
         model=None, root=None, assets=None, planner=None, scout=None, spawn=None,
@@ -836,14 +836,19 @@ def _tool_fit_tools(args, chat_tools, client, models, model):
     )
     userconfig.apply_defaults(code_args, "code", doc)
     userconfig.apply_literals(code_args, compact_loss_policy="evidence")
-    coding_tools = _tool_fit_coding_tools(code_args, client, models, doc)
-    for tool in coding_tools:
-        tools.setdefault(tool.name, tool)
-    if args.compact_loss_policy == "evidence" or (
-        coding_tools and code_args.compact_loss_policy == "evidence"
-    ):
-        archive = _context_archive.archive_tool(_context_archive.ContextArchive())
-        tools.setdefault(archive.name, archive)
+    coding_tools = {
+        tool.name: tool for tool in _tool_fit_coding_tools(code_args, client, models, doc)
+    }
+    archive = _context_archive.archive_tool(_context_archive.ContextArchive())
+    if args.compact_loss_policy == "evidence":
+        chat_tools.setdefault(archive.name, archive)
+    if coding_tools and code_args.compact_loss_policy == "evidence":
+        coding_tools.setdefault(archive.name, archive)
+
+    # Keep one wire schema per name, preserving chat's schema for shared tools.
+    tools = dict(chat_tools)
+    for name, tool in coding_tools.items():
+        tools.setdefault(name, tool)
     if args.tool:
         requested = set(args.tool)
         unavailable = requested.difference(tools)
@@ -853,7 +858,11 @@ def _tool_fit_tools(args, chat_tools, client, models, model):
             raise ValueError(f"tool-fit requested tool(s) unavailable: {names}; "
                              f"available: {available}")
         tools = {name: tool for name, tool in tools.items() if name in requested}
-    return tools
+    tools_by_command = {
+        "venice chat --tools": [name for name in chat_tools if name in tools],
+        "venice code": [name for name in coding_tools if name in tools],
+    }
+    return tools, tools_by_command
 
 
 def _run_tool_fit(args, message: str) -> int:
@@ -861,7 +870,7 @@ def _run_tool_fit(args, message: str) -> int:
         print("chat: --tool-fit needs --max-spend and a positive --max-tokens", file=sys.stderr)
         return 2
     # Chat and code both require the SDK to run the tools being assessed.
-    if _openai.import_openai("chat --tool-fit") is None:
+    if _openai.import_openai("chat") is None:
         return 2
     try:
         client = build_client_from_auth()
@@ -887,15 +896,30 @@ def _run_tool_fit(args, message: str) -> int:
         with _tools_session(args, client, models, model) as (chat_tools, rc):
             if chat_tools is None:
                 return rc or 2
-            tools = _tool_fit_tools(args, chat_tools, client, models, model)
+            tools, tools_by_command = _tool_fit_tools(args, chat_tools, client, models, model)
             if not tools:
                 print("chat: tool-fit has no available tool schemas", file=sys.stderr)
                 return 2
+            inventory = (
+                "Assess tasks using the reference tool schemas and this per-command inventory. "
+                "Each command can use only its own listed tools. Treat a required command "
+                "switch or manual handoff as a workaround. Assess the tasks without calling "
+                f"tools.\n{json.dumps(tools_by_command)}"
+            )
+            if (args.web_search in ("on", "auto")
+                    and _agent.WEB_SEARCH_TOOL_NAME in tools_by_command["venice chat --tools"]):
+                inventory += (
+                    "\nFor venice chat, venice_web_search represents its native "
+                    f"--web-search {args.web_search} request feature."
+                )
             # The lean client sends exactly one completion without SDK retries. This
             # path never dispatches calls, even if the server ignores tool_choice.
             payload = {
                 "model": model,
-                "messages": [{"role": "user", "content": message}],
+                "messages": [
+                    {"role": "system", "content": inventory},
+                    {"role": "user", "content": message},
+                ],
                 "max_tokens": args.max_tokens,
                 "stream": False,
                 "venice_parameters": {
@@ -928,18 +952,23 @@ def _run_tool_fit(args, message: str) -> int:
         return 2
     content = _redact.redact_text(content, client.api_key)
     if args.json:
-        ledger = _agent.usage_ledger(args, models, model)
         usage = response.get("usage")
-        pricing = _agent._pricing_for(models, model)
-        extended = pricing.get("extended")
-        # The provider prices the whole completion at the tier of the reported input.
-        if (extended is not None and isinstance(usage, dict)
-                and _agent._as_int(usage.get("prompt_tokens")) > extended["context_token_threshold"]):
-            ledger.bind_pricing({**pricing, **extended})
-        ledger.record(usage)
+        usage_report = None
+        if isinstance(usage, dict) and all(
+            type(usage.get(key)) is int and usage[key] >= 0
+            for key in ("prompt_tokens", "completion_tokens")
+        ):
+            ledger = _agent.usage_ledger(args, models, model)
+            pricing = _agent._pricing_for(models, model)
+            extended = pricing.get("extended")
+            # The provider prices the whole completion at the tier of the reported input.
+            if extended is not None and usage["prompt_tokens"] > extended["context_token_threshold"]:
+                ledger.bind_pricing({**pricing, **extended})
+            ledger.record(usage)
+            usage_report = ledger.to_dict()
         print(json.dumps({"final": content, "model": model, "tools": list(tools),
                           "cost_upper_bound_usd": float(quote),
-                          "effective_max_spend_usd": cap, "usage": ledger.to_dict()},
+                          "effective_max_spend_usd": cap, "usage": usage_report},
                          allow_nan=False))
     else:
         print(content)
