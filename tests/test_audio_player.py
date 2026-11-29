@@ -16,6 +16,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from tests._drive import build_env
+from tests._venice_fake_server import WAV_BYTES, FakeVenice
 from venice import audio_player
 
 # README's documented precedence, independent of the implementation's table.
@@ -152,6 +154,25 @@ class AudioPlayerBoundaryTests(unittest.TestCase):
         self.install_player("aplay")
         self.assertIs(audio_player.play(self.audio), True)
         self.assertEqual(self.recorded_call()["player"], "aplay")
+
+    def test_successful_fallback_launches_only_the_first_available_player(self):
+        self.install_player("paplay", executable=False)
+        for name in ("aplay", "ffplay", "mpg123"):
+            player = self.bin / name
+            player.write_text(
+                f"#!/bin/sh\nprintf '%s\\n' {name} \"$@\" >> "
+                f"{shlex.quote(str(self.record))}\n",
+                encoding="utf-8",
+            )
+            player.chmod(0o755)
+
+        with contextlib.redirect_stderr(io.StringIO()) as errors:
+            self.assertIs(audio_player.play(self.audio), True)
+
+        self.assertEqual(errors.getvalue(), "")
+        self.assertEqual(
+            self.record.read_text(encoding="utf-8"), f"aplay\n-q\n{self.audio}\n"
+        )
 
     def test_preferred_player_takes_over_after_it_becomes_executable(self):
         preferred = self.install_player("paplay", executable=False)
@@ -418,6 +439,58 @@ class AudioPlayerBoundaryTests(unittest.TestCase):
         )
         self.assertFalse(unexpected_call.exists())
         self.assertEqual(self.audio.read_bytes(), saved_audio)
+
+    def test_tts_explicit_play_failure_still_reports_saved_audio_and_exits_zero(self):
+        self.install_player("aplay", status=42)
+        output = self.root / "generated speech.wav"
+        with FakeVenice() as api:
+            api.set_models(
+                "tts",
+                [
+                    {
+                        "id": "tts-kokoro",
+                        "type": "tts",
+                        "model_spec": {
+                            "supported_formats": ["wav"],
+                            "default_format": "wav",
+                        },
+                    }
+                ],
+            )
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "venice",
+                    "tts",
+                    "Example text",
+                    "--yes",
+                    "--no-balance",
+                    "--play",
+                    "--output",
+                    str(output),
+                ],
+                cwd=self.root,
+                env=build_env(self.root, base_url=api.base_url),
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=10,
+            )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, f"{output.resolve()}\n")
+        self.assertEqual(
+            result.stderr.splitlines()[-2:],
+            [
+                f"wrote {len(WAV_BYTES)} bytes to {output.resolve()}",
+                f"aplay exited 42; saved to {output}",
+            ],
+        )
+        self.assertEqual(output.read_bytes(), WAV_BYTES)
+        self.assertEqual(
+            self.recorded_call(), {"player": "aplay", "argv": ["-q", str(output)]}
+        )
 
     def test_signaled_fallback_reports_its_name_and_returns_false(self):
         self.install_player("ffplay")
