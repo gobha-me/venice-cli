@@ -92,6 +92,23 @@ class AudioPlayerBoundaryTests(unittest.TestCase):
         self.assertIs(audio_player.play(self.audio), True)
         self.assertEqual(self.recorded_call()["player"], "aplay")
 
+    def test_discovery_does_not_launch_player_and_play_launches_once(self):
+        calls = self.root / "paplay invocations"
+        player = self.bin / "paplay"
+        player.write_text(
+            f"#!/bin/sh\nprintf '%s\\n' \"$@\" >> {shlex.quote(str(calls))}\n",
+            encoding="utf-8",
+        )
+        player.chmod(0o755)
+
+        selected, _ = audio_player.find_player()
+        self.assertEqual(selected, "paplay")
+        self.assertIs(audio_player.has_player(), True)
+        self.assertFalse(calls.exists())
+
+        self.assertIs(audio_player.play(self.audio), True)
+        self.assertEqual(calls.read_text(encoding="utf-8"), f"{self.audio}\n")
+
     def test_player_priority_with_all_lower_priority_candidates_present(self):
         installed = [(name, self.install_player(name)) for name in PLAYERS]
         for name, path in installed:
@@ -136,6 +153,28 @@ class AudioPlayerBoundaryTests(unittest.TestCase):
         self.assertEqual(
             self.recorded_call(),
             {"player": "paplay", "argv": [str(self.audio)]},
+        )
+
+    def test_non_directory_path_entry_does_not_hide_player_failure(self):
+        path_file = self.root / "not a directory"
+        path_file.touch()
+        self.install_player("afplay", status=42)
+        search_path = os.pathsep.join((str(path_file), str(self.bin)))
+        errors = io.StringIO()
+
+        with (
+            patch.dict(os.environ, {"PATH": search_path}),
+            contextlib.redirect_stderr(errors),
+        ):
+            selected, _ = audio_player.find_player()
+            self.assertEqual(selected, "afplay")
+            self.assertIs(audio_player.play(self.audio), False)
+
+        self.assertEqual(
+            errors.getvalue(), f"afplay exited 42; saved to {self.audio}\n"
+        )
+        self.assertEqual(
+            self.recorded_call(), {"player": "afplay", "argv": [str(self.audio)]}
         )
 
     def test_first_executable_with_same_name_on_path_controls_playback(self):
