@@ -65,7 +65,7 @@ class AudioPlayerBoundaryTests(unittest.TestCase):
     def recorded_call(self):
         return json.loads(self.record.read_text(encoding="utf-8"))
 
-    def play_from_temp_directory(self, audio):
+    def play_from_temp_directory(self, audio, *, search_path=None):
         probe = (
             "import sys\n"
             "from pathlib import Path\n"
@@ -73,12 +73,14 @@ class AudioPlayerBoundaryTests(unittest.TestCase):
             "print(repr(audio_player.play(Path(sys.argv[1]))))\n"
         )
         import_root = Path(audio_player.__file__).resolve().parents[1]
+        if search_path is None:
+            search_path = str(self.bin.relative_to(self.root))
         return subprocess.run(
             [sys.executable, "-c", probe, str(audio)],
             cwd=self.root,
             env={
                 **os.environ,
-                "PATH": str(self.bin.relative_to(self.root)),
+                "PATH": search_path,
                 "PYTHONPATH": str(import_root),
             },
             capture_output=True,
@@ -446,6 +448,27 @@ class AudioPlayerBoundaryTests(unittest.TestCase):
         self.assertFalse(self.record.exists())
         self.assertEqual(self.audio.read_bytes(), saved_audio)
 
+    def test_non_executable_interpreter_reports_permission_denied(self):
+        self.install_player("aplay")
+        interpreter = self.root / "player-interpreter"
+        interpreter.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        interpreter.chmod(0o644)
+        player = self.bin / "paplay"
+        player.write_text("#!./player-interpreter\n", encoding="utf-8")
+        player.chmod(0o755)
+        saved_audio = self.audio.read_bytes()
+
+        result = self.play_from_temp_directory(self.audio)
+
+        launch_error = OSError(errno.EACCES, os.strerror(errno.EACCES), "paplay")
+        self.assertEqual(result.stdout, "False\n")
+        self.assertEqual(
+            result.stderr,
+            f"playback aborted ({launch_error}); file is at {self.audio}\n",
+        )
+        self.assertFalse(self.record.exists())
+        self.assertEqual(self.audio.read_bytes(), saved_audio)
+
     def test_broken_player_symlink_is_unavailable(self):
         (self.bin / "paplay").symlink_to(self.bin / "missing-target")
         self.assertIsNone(audio_player.find_player())
@@ -502,6 +525,20 @@ class AudioPlayerBoundaryTests(unittest.TestCase):
         self.assertEqual(result.stderr, "")
         self.assertEqual(played.read_bytes(), saved_audio)
         self.assertFalse(self.record.exists())
+
+    def test_empty_path_entry_can_select_a_player_in_the_callers_directory(self):
+        self.install_player("paplay").rename(self.root / "paplay")
+        self.install_player("paplay", executable=False)
+        self.install_player("aplay")
+        search_path = os.pathsep.join((str(self.bin), ""))
+
+        result = self.play_from_temp_directory(self.audio, search_path=search_path)
+
+        self.assertEqual(result.stdout, "True\n")
+        self.assertEqual(result.stderr, "")
+        self.assertEqual(
+            self.recorded_call(), {"player": "paplay", "argv": [str(self.audio)]}
+        )
 
     def test_fallback_players_receive_exact_arguments_for_spaced_audio_path(self):
         for name, flags in (
