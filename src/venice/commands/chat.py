@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import math
 import os
 import sys
 import time
@@ -888,7 +889,13 @@ def _run_tool_fit(args, message: str) -> int:
         # A negative session cap is uncapped. Zero still blocks paid probes.
         if session_cap is not None and 0 <= session_cap < cap:
             cap, cap_flag = session_cap, "--session-max-spend"
-        if quote > Decimal(str(cap)):
+        cost_bound = float(quote)
+        # The shared gate takes floats. Round up if conversion lowered the bound
+        # so a quote just above the cap cannot pass as equal to it.
+        if Decimal(str(cost_bound)) < quote:
+            cost_bound = math.nextafter(cost_bound, math.inf)
+        gate = _mcp.check_spend(cost_bound, confirm=False, max_spend=cap, label="chat tool-fit")
+        if gate is not None:
             print(f"chat: tool-fit cost bound ${quote} exceeds {cap_flag} ${cap}",
                   file=sys.stderr)
             return 1
@@ -967,7 +974,8 @@ def _run_tool_fit(args, message: str) -> int:
             ledger.record(usage)
             usage_report = ledger.to_dict()
         print(json.dumps({"final": content, "model": model, "tools": list(tools),
-                          "cost_upper_bound_usd": float(quote),
+                          "tools_by_command": tools_by_command,
+                          "cost_upper_bound_usd": cost_bound,
                           "effective_max_spend_usd": cap, "usage": usage_report},
                          allow_nan=False))
     else:

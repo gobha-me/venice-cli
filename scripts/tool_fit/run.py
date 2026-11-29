@@ -207,7 +207,11 @@ def render_markdown(report: dict) -> str:
              f"Requested spend cap ${report['max_spend_usd']:.6g} USD. "
              f"Catalog cost bound ${report['cost_upper_bound_usd']:.6g} USD. {spend}", "",
              "Model assessment of tool schemas. The probe did not execute the tasks.", "",
-             "## Task assessments", ""]
+             "## Tool inventory", ""]
+    for command, names in report["tools_by_command"].items():
+        inventory = ", ".join(f"`{name}`" for name in names) or "No tools available."
+        lines.extend([f"### `{command}`", "", inventory, ""])
+    lines.extend(["## Task assessments", ""])
     for row in report["results"]:
         lines.extend([f"### {row['id']} — {row['can_do']}", "", row["description"], "",
                       f"**Success hint** {row['success_hint']}", ""])
@@ -257,6 +261,7 @@ def main(argv=None) -> int:
             "tools": reply["tools"],
             "max_spend_usd": args.max_spend,
             "effective_max_spend_usd": reply["effective_max_spend_usd"],
+            "tools_by_command": reply["tools_by_command"],
             "cost_upper_bound_usd": reply["cost_upper_bound_usd"],
             "usage": reply["usage"],
             "results": results,
