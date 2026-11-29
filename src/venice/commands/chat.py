@@ -933,7 +933,8 @@ def _run_tool_fit(args, message: str) -> int:
             ledger.bind_pricing({**pricing, **extended})
         ledger.record(usage)
         print(json.dumps({"final": content, "model": model, "tools": list(tools),
-                          "cost_upper_bound_usd": float(quote), "usage": ledger.to_dict()},
+                          "cost_upper_bound_usd": float(quote),
+                          "effective_max_spend_usd": cap, "usage": ledger.to_dict()},
                          allow_nan=False))
     else:
         print(content)

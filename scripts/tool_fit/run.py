@@ -17,7 +17,7 @@ HERE = Path(__file__).resolve().parent
 REPO = "gobha-me/venice-cli"
 GAP_LABEL = "tool-gap"
 AGENT = "Agent: Codex (gpt-6.2-sol)"
-MARKER = re.compile(r"<!-- tool-fit-gap: ([a-z0-9-]+) -->")
+MARKER = re.compile(r"<!-- tool-fit-gap: ([a-z0-9-]+) -->[ \t]*(?=\r?\n|\Z)")
 PROMPT = """Access the tools available to see if everything is available to accomplish
 each task below. Assess the tool definitions without executing the tasks. We are also
 interested in what would save time or make the task easier, even if it is possible now.
@@ -142,7 +142,9 @@ def draft_gaps(results: list[dict], issues: list[dict]) -> list[dict]:
     known = set()
     for issue in issues:
         known.add(normalized_title(issue["title"]))
-        known.update(MARKER.findall(issue.get("body") or ""))
+        marker = MARKER.match(issue.get("body") or "")
+        if marker:
+            known.add(marker[1])
 
     gaps: dict[str, dict] = {}
     for field, kind in (("missing_tools", "Missing tool"), ("time_savers", "Time-saver")):
@@ -156,8 +158,9 @@ def draft_gaps(results: list[dict], issues: list[dict]) -> list[dict]:
 
     drafts = []
     for key, item in gaps.items():
+        # A Markdown code block displays model text literally in the issue draft.
         evidence = "\n".join(
-            f"- `{task_id}` — {' '.join(summary.split())}"
+            f"    {task_id} — {' '.join(summary.split())}"
             for task_id, summary in item["evidence"].items()
         )
         drafts.append({
@@ -176,7 +179,8 @@ def draft_gaps(results: list[dict], issues: list[dict]) -> list[dict]:
 
 def render_markdown(report: dict) -> str:
     lines = ["# Venice tool-fit report", "", f"Model `{report['model']}`", "",
-             f"Spend cap ${report['max_spend_usd']:.6g} USD. "
+             f"Effective spend cap ${report['effective_max_spend_usd']:.6g} USD. "
+             f"Requested spend cap ${report['max_spend_usd']:.6g} USD. "
              f"Catalog cost bound ${report['cost_upper_bound_usd']:.6g} USD.", "",
              "Model assessment of tool schemas. The probe did not execute the tasks.", "",
              "## Task assessments", ""]
@@ -224,6 +228,7 @@ def main(argv=None) -> int:
             "model": reply["model"],
             "tools": reply["tools"],
             "max_spend_usd": args.max_spend,
+            "effective_max_spend_usd": reply["effective_max_spend_usd"],
             "cost_upper_bound_usd": reply["cost_upper_bound_usd"],
             "usage": reply["usage"],
             "results": results,
