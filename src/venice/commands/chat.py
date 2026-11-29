@@ -696,6 +696,23 @@ def _tools_session(args, client, models, model):
         yield tools + remote, None
 
 
+def _tool_fit_tier_quote(pricing, context, max_tokens, *, base_pricing=None) -> Optional[Decimal]:
+    input_rate = _agent._usd_per_million_tokens(pricing, "input")
+    output_rate = _agent._usd_per_million_tokens(pricing, "output")
+    if input_rate is None or output_rate is None:
+        return None
+    for key in ("cache_input", "cache_write", "cache_write_1h"):
+        rates = pricing if key in pricing else base_pricing
+        rate = _agent._usd_per_million_tokens(rates, key)
+        if rate is None and rates is not None and key in rates:
+            raise ValueError(f"invalid catalog pricing for {key}")
+        if rate is not None:
+            input_rate = max(input_rate, rate)
+    # Multiply at catalog units and convert to USD in decimal for the cap check.
+    return (context * Decimal(str(input_rate))
+            + max_tokens * Decimal(str(output_rate))) / 1_000_000
+
+
 def _tool_fit_quote(models, model, max_tokens) -> Optional[Decimal]:
     """Reserve the full input window plus the requested output at catalog rates."""
     for entry in models or ():
@@ -710,17 +727,24 @@ def _tool_fit_quote(models, model, max_tokens) -> Optional[Decimal]:
     if type(context) is not int or context <= 0:
         return None
     pricing = spec.get("pricing")
-    input_rate = _agent._usd_per_million_tokens(pricing, "input")
-    output_rate = _agent._usd_per_million_tokens(pricing, "output")
-    if input_rate is None or output_rate is None:
+    if not isinstance(pricing, dict):
         return None
-    # Include potentially higher cache-write pricing in the reservation.
-    cache_read_rate = _agent._usd_per_million_tokens(pricing, "cache_input") or 0.0
-    cache_write_rate = _agent._usd_per_million_tokens(pricing, "cache_write") or 0.0
-    input_rate = max(input_rate, cache_read_rate, cache_write_rate)
-    # Multiply at catalog units and convert to USD in decimal for the cap check.
-    return (context * Decimal(str(input_rate))
-            + max_tokens * Decimal(str(output_rate))) / 1_000_000
+    if "extended" not in pricing:
+        return _tool_fit_tier_quote(pricing, context, max_tokens)
+
+    extended = pricing["extended"]
+    threshold = extended.get("context_token_threshold") if isinstance(extended, dict) else None
+    if type(threshold) is not int or threshold <= 0:
+        return None
+    base_quote = _tool_fit_tier_quote(pricing, min(context, threshold), max_tokens)
+    if base_quote is None or context <= threshold:
+        return base_quote
+
+    # Above the threshold the extended rates apply to the entire completion.
+    extended_quote = _tool_fit_tier_quote(extended, context, max_tokens, base_pricing=pricing)
+    if extended_quote is None:
+        return None
+    return max(base_quote, extended_quote)
 
 
 def _tool_fit_tools(args, chat_tools, client, models, model):
@@ -735,13 +759,12 @@ def _tool_fit_tools(args, chat_tools, client, models, model):
     userconfig.apply_defaults(code_args, "code", doc)
     userconfig.apply_literals(code_args, compact_loss_policy="evidence")
     coding_tools = _code.code_tools(
-        root, client, assets=code_args.assets is not False, config=doc,
+        root, client, assets=bool(code_args.assets), config=doc,
         memory=bool(code_args.planner),
     )
 
     search = None
-    # With no coding preference, assess web search whenever the catalog supports it.
-    if code_args.web_search is not False:
+    if code_args.web_search:
         search_model = _agent.resolve_web_search_model(models, code_args.web_search_model, model)
         if (search_model and any(isinstance(row, dict) and row.get("id") == search_model
                                  for row in models)
