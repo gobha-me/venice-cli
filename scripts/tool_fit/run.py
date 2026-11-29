@@ -86,8 +86,11 @@ def probe(args, tasks: list[dict]) -> dict:
                "--max-spend", str(args.max_spend), "--max-tokens", str(args.max_tokens)]
     if args.model:
         command.extend(["--model", args.model])
-    for name in args.mcp or ():
-        command.extend(["--mcp", name])
+    if args.mcp:
+        for name in args.mcp:
+            command.extend(["--mcp", name])
+    else:
+        command.append("--no-mcp")
     result = subprocess.run(command + ["-"], input=PROMPT + json.dumps(tasks),
                             stdout=subprocess.PIPE, encoding="utf-8", check=True)
     return json.loads(result.stdout)
@@ -198,7 +201,7 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, epilog=(
         "Run from the project to assess. For task YAML outside JSON syntax, "
         "install scripts/tool_fit/requirements.txt. "
-        "MCP servers follow defaults.chat.mcp unless selected explicitly with --mcp."
+        "Pass --mcp to include a registered MCP server."
     ))
     parser.add_argument("--tasks", type=Path, default=HERE / "tasks.yaml", help="YAML task list")
     parser.add_argument("--output-dir", type=Path, default=Path("tool-fit-report"),

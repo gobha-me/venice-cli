@@ -191,7 +191,9 @@ def register(subparsers) -> None:
     ag.add_argument(
         "--tool-fit", action="store_true",
         help="Ask one model turn to assess the chat and coding tool schemas without "
-        "running tools. Give a message, --max-spend (total USD), and --max-tokens.",
+        "running tools. Give a message, --max-spend (total USD), and --max-tokens. "
+        "Search schemas follow chat and code web-search settings. Include video with "
+        "defaults.code.assets=true or select it with --tool venice_video.",
     )
     ag.add_argument(
         "--tools", "--agent", action="store_true", dest="tools", default=None,
@@ -817,9 +819,14 @@ def _tool_fit_coding_tools(code_args, client, models, doc):
     return coding_tools
 
 
-def _tool_fit_tools(args, chat_tools, client, models):
+def _tool_fit_tools(args, chat_tools, client, models, model):
     """Assemble the available probe schemas before applying an explicit subset."""
     tools = {tool.name: tool for tool in chat_tools}
+    if (args.web_search in ("on", "auto")
+            and _agent.supports_web_search(models, model) is not False):
+        # Represent chat's native search as a schema. The probe keeps it off on the wire.
+        search = _code.web_search_tool(None, model, models=models, mode=args.web_search)
+        tools.setdefault(search.name, search)
     doc = userconfig.load_config()
     code_args = SimpleNamespace(
         model=None, root=None, assets=None, planner=None, scout=None, spawn=None,
@@ -875,7 +882,7 @@ def _run_tool_fit(args, message: str) -> int:
         with _tools_session(args, client, models, model) as (chat_tools, rc):
             if chat_tools is None:
                 return rc or 2
-            tools = _tool_fit_tools(args, chat_tools, client, models)
+            tools = _tool_fit_tools(args, chat_tools, client, models, model)
             if not tools:
                 print("chat: tool-fit has no available tool schemas", file=sys.stderr)
                 return 2
