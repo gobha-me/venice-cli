@@ -768,6 +768,9 @@ def _tool_fit_quote(models, model, max_tokens) -> Optional[Decimal]:
 
 
 def _tool_fit_coding_tools(code_args, client, models, doc):
+    if _openai.import_openai("code") is None:
+        return []
+
     root = os.path.realpath(code_args.root or os.environ.get(config.ENV_CODE_ROOT) or os.getcwd())
     if not os.path.isdir(root):
         print(f"chat tool-fit: coding root is not a directory: {root}", file=sys.stderr)
@@ -872,7 +875,8 @@ def _run_tool_fit(args, message: str) -> int:
             return 1
         cap, cap_flag = args.max_spend, "--max-spend"
         session_cap = args.session_max_spend
-        if session_cap is not None and session_cap < cap:
+        # A negative session cap is uncapped. Zero still blocks paid probes.
+        if session_cap is not None and 0 <= session_cap < cap:
             cap, cap_flag = session_cap, "--session-max-spend"
         if quote > Decimal(str(cap)):
             print(f"chat: tool-fit cost bound ${quote} exceeds {cap_flag} ${cap}",

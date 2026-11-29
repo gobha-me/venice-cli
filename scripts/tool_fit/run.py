@@ -17,7 +17,8 @@ HERE = Path(__file__).resolve().parent
 REPO = "gobha-me/venice-cli"
 GAP_LABEL = "tool-gap"
 AGENT = "Agent: Codex (gpt-6.2-sol)"
-MARKER = re.compile(r"<!-- tool-fit-gap: ([a-z0-9-]+) -->[ \t]*(?=\r?\n|\Z)")
+MARKER = re.compile(r"<!-- tool-fit-gap: ([a-z0-9-]+) -->[ \t]*")
+CODE_FENCE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")
 PROMPT = """Access the tools available to see if everything is available to accomplish
 each task below. Assess the tool definitions without executing the tasks. We are also
 interested in what would save time or make the task easier, even if it is possible now.
@@ -138,13 +139,32 @@ def normalized_title(title: str) -> str:
     return "-".join(re.findall(r"[a-z0-9]+", folded))
 
 
+def issue_gap_key(body: str) -> str | None:
+    fence = ""
+    for line in body.splitlines():
+        fence_line = CODE_FENCE.fullmatch(line)
+        if fence_line:
+            delimiter, suffix = fence_line.groups()
+            if fence:
+                if delimiter.startswith(fence) and not suffix.strip(" \t"):
+                    fence = ""
+            elif delimiter[0] == "~" or "`" not in suffix:
+                fence = delimiter
+            continue
+        if not fence:
+            marker = MARKER.fullmatch(line)
+            if marker:
+                return marker[1]
+    return None
+
+
 def draft_gaps(results: list[dict], issues: list[dict]) -> list[dict]:
     known = set()
     for issue in issues:
         known.add(normalized_title(issue["title"]))
-        marker = MARKER.match(issue.get("body") or "")
-        if marker:
-            known.add(marker[1])
+        key = issue_gap_key(issue.get("body") or "")
+        if key:
+            known.add(key)
 
     gaps: dict[str, dict] = {}
     for field, kind in (("missing_tools", "Missing tool"), ("time_savers", "Time-saver")):
