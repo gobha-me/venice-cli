@@ -69,6 +69,7 @@ class TestToolFitHarness(unittest.TestCase):
         self.issues = []
         self.commands = []
         self.failure = None
+        self.usage = {"prompt_tokens": 200, "completion_tokens": 50}
 
     def run_command(self, command, *, input=None, **kwargs):
         self.commands.append((command, input))
@@ -91,7 +92,7 @@ class TestToolFitHarness(unittest.TestCase):
                 },
                 "cost_upper_bound_usd": 0.20,
                 "effective_max_spend_usd": 0.22,
-                "usage": {"prompt_tokens": 200, "completion_tokens": 50},
+                "usage": self.usage,
             })
         else:
             self.fail(f"unexpected subprocess command: {command}")
@@ -395,6 +396,17 @@ class TestToolFitHarness(unittest.TestCase):
         self.assertEqual(self.commands, [])
         self.assertFalse(self.output.exists())
 
+    def test_output_path_that_is_a_file_stops_before_subprocesses(self):
+        self.output.write_text("existing file", encoding="utf-8")
+
+        status, out, err = self.run_harness()
+
+        self.assertEqual(status, 1, err)
+        self.assertEqual(out, "")
+        self.assertIn(str(self.output), err)
+        self.assertEqual(self.commands, [])
+        self.assertEqual(self.output.read_text(encoding="utf-8"), "existing file")
+
     def test_invalid_model_answers_do_not_publish_reports(self):
         valid = json.dumps(self.answers)
         cases = {
@@ -485,3 +497,15 @@ class TestToolFitHarness(unittest.TestCase):
         self.assertIn("No new gaps to draft.", (second / "report.md").read_text(encoding="utf-8"))
         self.assertEqual({file: file.read_bytes() for file in first.rglob("*") if file.is_file()},
                          first_files)
+
+    def test_reports_and_drafts_publish_when_completion_usage_is_missing(self):
+        self.usage = None
+
+        path, report = self.read_report()
+
+        self.assertIsNone(report["usage"])
+        self.assertEqual(report["cost_upper_bound_usd"], 0.20)
+        self.assertEqual(report["effective_max_spend_usd"], 0.22)
+        self.assertIn("Completion spend unavailable.",
+                      (path / "report.md").read_text(encoding="utf-8"))
+        self.assertTrue((path / "drafts" / "archive-reader.md").is_file())

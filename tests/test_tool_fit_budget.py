@@ -108,6 +108,39 @@ class TestToolFitBudget(unittest.TestCase):
         self.assertEqual(output, "")
         self.assertIn("--max-spend", error)
 
+    def test_json_catalog_rate_preserves_the_exact_spend_boundary(self):
+        client = VeniceClient("test-fake-key", base_url="https://venice.example.test")
+        # Supply an unquoted number so the test includes decoding the catalog JSON.
+        self.spec["pricing"]["input"]["usd"] = "4.0000000000000001"
+        catalog = json.dumps(self.client.get_json.return_value).replace(
+            '"4.0000000000000001"', "4.0000000000000001",
+        ).encode("utf-8")
+        completion = json.dumps(self.client.post_json.return_value).encode("utf-8")
+        replies = {("GET", "/models"): catalog, ("POST", "/chat/completions"): completion}
+
+        def request(method, path, **kwargs):
+            return 200, "application/json", replies[method, path]
+
+        self.build_client.return_value = client
+        with mock.patch.object(client, "request", side_effect=request) as transport:
+            for cap, allowed in (("0.2129920000000000032767", False),
+                                 ("0.2129920000000000032768", True)):
+                with self.subTest(cap=cap):
+                    transport.reset_mock()
+                    status, output, error = self.invoke("--max-spend", cap, "--max-tokens", "4096")
+
+                    expected = [("GET", "/models")]
+                    if allowed:
+                        expected.append(("POST", "/chat/completions"))
+                    self.assertEqual([call.args for call in transport.call_args_list], expected)
+                    if allowed:
+                        self.assertEqual(status, 0, error)
+                        self.assertEqual(json.loads(output)["final"], "assessment")
+                    else:
+                        self.assertEqual(status, 1, error)
+                        self.assertEqual(output, "")
+                        self.assertIn("exceeds --max-spend", error)
+
     def test_lower_session_cap_blocks_before_completion_even_with_yes(self):
         for config, options in (
             ({}, ("--session-max-spend", "0.212991")),

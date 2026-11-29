@@ -274,6 +274,15 @@ class TestToolFitChat(unittest.TestCase):
         self.assertEqual(out, "")
         self.assertIn("server unavailable", err)
 
+    def test_budget_rejection_does_not_attach_configured_mcp_servers(self):
+        rc, out, err = self.run_probe("--max-spend", "0.008447", "--yes")
+
+        self.assertEqual(rc, 1, err)
+        self.assertEqual(out, "")
+        self.assertIn("exceeds --max-spend", err)
+        self.attach.assert_not_called()
+        self.client.post_json.assert_not_called()
+
     def test_unknown_mcp_server_fails_before_attach_or_completion(self):
         rc, out, err = self.run_probe("--mcp", "missing")
 
