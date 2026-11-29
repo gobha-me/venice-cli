@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import io
 import json
 import os
@@ -236,6 +237,28 @@ class AudioPlayerBoundaryTests(unittest.TestCase):
         self.assertEqual(output.getvalue(), "")
         self.assertFalse(self.record.exists())
 
+    def test_unusable_interpreter_returns_false_and_preserves_saved_audio(self):
+        self.install_player("aplay")
+        player = self.bin / "paplay"
+        # The executable passes PATH discovery, but /bin/sh is not a directory.
+        player.write_text("#!/bin/sh/venice-test-interpreter\n", encoding="utf-8")
+        player.chmod(0o755)
+        saved_audio = self.audio.read_bytes()
+
+        selected, _ = audio_player.find_player()
+        self.assertEqual(selected, "paplay")
+        errors = io.StringIO()
+        with contextlib.redirect_stderr(errors):
+            self.assertIs(audio_player.play(self.audio), False)
+
+        launch_error = OSError(errno.ENOTDIR, os.strerror(errno.ENOTDIR), "paplay")
+        self.assertEqual(
+            errors.getvalue(),
+            f"playback aborted ({launch_error}); file is at {self.audio}\n",
+        )
+        self.assertFalse(self.record.exists())
+        self.assertEqual(self.audio.read_bytes(), saved_audio)
+
     def test_broken_player_symlink_is_unavailable(self):
         (self.bin / "paplay").symlink_to(self.bin / "missing-target")
         self.assertIsNone(audio_player.find_player())
@@ -249,6 +272,20 @@ class AudioPlayerBoundaryTests(unittest.TestCase):
         self.assertEqual(
             self.recorded_call(),
             {"player": "paplay", "argv": [str(self.audio)]},
+        )
+
+    def test_ffplay_receives_noninteractive_flags_and_literal_audio_path(self):
+        self.install_player("ffplay")
+        audio = self.audio.with_name("O'Brien's mix [take 2] $draft.wav")
+        self.audio.rename(audio)
+
+        self.assertIs(audio_player.play(audio), True)
+        self.assertEqual(
+            self.recorded_call(),
+            {
+                "player": "ffplay",
+                "argv": ["-nodisp", "-autoexit", "-loglevel", "quiet", str(audio)],
+            },
         )
 
     def test_player_cannot_consume_cli_input_or_write_to_cli_streams(self):
