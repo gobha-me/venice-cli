@@ -274,6 +274,19 @@ class AudioPlayerBoundaryTests(unittest.TestCase):
         )
         self.assertEqual(self.audio.read_bytes(), saved_audio)
 
+    def test_player_installed_after_lookup_miss_is_used_on_next_playback(self):
+        self.assertIs(audio_player.has_player(), False)
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertIs(audio_player.play(self.audio), False)
+
+        self.install_player("aplay")
+
+        self.assertIs(audio_player.has_player(), True)
+        self.assertIs(audio_player.play(self.audio), True)
+        self.assertEqual(
+            self.recorded_call(), {"player": "aplay", "argv": ["-q", str(self.audio)]}
+        )
+
     def test_only_non_executable_candidate_is_not_a_player(self):
         self.install_player("paplay", executable=False)
         self.assertIsNone(audio_player.find_player())
@@ -374,6 +387,31 @@ class AudioPlayerBoundaryTests(unittest.TestCase):
             f"aplay exited {-signal.SIGTERM}; saved to {self.audio}\n",
         )
         self.assertFalse(self.record.exists())
+
+    def test_sigint_delivered_only_to_player_is_reported_as_a_signal_exit(self):
+        self.install_player("aplay")  # Only the fallback writes the invocation record.
+        player = self.bin / "paplay"
+        player.write_text(
+            _python_launcher(
+                "import signal\n"
+                "signal.signal(signal.SIGINT, signal.SIG_DFL)\n"
+                "signal.raise_signal(signal.SIGINT)\n"
+            ),
+            encoding="utf-8",
+        )
+        player.chmod(0o755)
+        saved_audio = self.audio.read_bytes()
+        errors = io.StringIO()
+
+        with contextlib.redirect_stderr(errors):
+            self.assertIs(audio_player.play(self.audio), False)
+
+        self.assertEqual(
+            errors.getvalue(),
+            f"paplay exited {-signal.SIGINT}; saved to {self.audio}\n",
+        )
+        self.assertFalse(self.record.exists())
+        self.assertEqual(self.audio.read_bytes(), saved_audio)
 
     def test_ctrl_c_during_playback_returns_false_and_keeps_audio_file(self):
         self.install_player("aplay")
