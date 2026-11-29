@@ -609,6 +609,7 @@ class CostLedger:
         self._out = None         # per-token output rate (USD)
         self._cache_in = None    # per-token cache-read rate (USD); None -> use _in
         self._cache_write = None  # per-token cache-write rate (USD); None -> use _in
+        self._cache_write_1h = None  # per-token one-hour write rate; None -> use write rate
         self.invalid_pricing = False
         if model_id is not None:
             self.bind_model(model_id, models)
@@ -616,8 +617,8 @@ class CostLedger:
     def bind_pricing(self, pricing) -> None:
         """Set the per-token rates from a catalog `model_spec.pricing` block.
 
-        `cache_input`/`cache_write` are optional (present only for cache-capable
-        models); left None they fall back to the plain input rate at cost time.
+        Optional cache rates fall back to the plain input rate. One-hour cache
+        writes fall back to the standard cache-write rate when available.
         """
         self.invalid_pricing = False
         try:
@@ -625,8 +626,10 @@ class CostLedger:
             self._out = _usd_per_token(pricing, "output")
             self._cache_in = _usd_per_token(pricing, "cache_input")
             self._cache_write = _usd_per_token(pricing, "cache_write")
+            self._cache_write_1h = _usd_per_token(pricing, "cache_write_1h")
         except ValueError:
             self._in = self._out = self._cache_in = self._cache_write = None
+            self._cache_write_1h = None
             self.invalid_pricing = True
 
     def bind_model(self, model_id, models=None) -> None:
@@ -1191,6 +1194,11 @@ class CostLedger:
             # counts fall back to 0 so the cost math below is untouched.
             raw_read = _cache_tokens(usage, _CACHE_READ_KEYS)
             raw_write = _cache_tokens(usage, _CACHE_WRITE_KEYS)
+            raw_write_1h = _cache_tokens(usage, ("cache_creation_1h_input_tokens",))
+            if raw_write is None:
+                raw_write_5m = _cache_tokens(usage, ("cache_creation_5m_input_tokens",))
+                if raw_write_5m is not None or raw_write_1h is not None:
+                    raw_write = (raw_write_5m or 0) + (raw_write_1h or 0)
             # #101: the flags stay MAIN-LOOP-ONLY. They drive `/usage`'s refusal to
             # print a cache rate, and an off-loop call (a fresh prefix by construction)
             # reporting no cache block says nothing about the conversation's cache.
@@ -1208,6 +1216,7 @@ class CostLedger:
             # additively (rather than as a breakdown) can't drive uncached negative.
             cache_read = min(cache_read, pt)
             cache_write = min(cache_write, pt - cache_read)
+            cache_write_1h = min(raw_write_1h or 0, cache_write)
             uncached = pt - cache_read - cache_write
 
             if bucket is None:
@@ -1227,10 +1236,13 @@ class CostLedger:
                 read_rate = self._cache_in if self._cache_in is not None else in_rate
                 write_rate = (self._cache_write if self._cache_write is not None
                               else in_rate)
+                write_1h_rate = (self._cache_write_1h if self._cache_write_1h is not None
+                                 else write_rate)
                 cost = (
                     uncached * in_rate
                     + cache_read * read_rate
-                    + cache_write * write_rate
+                    + (cache_write - cache_write_1h) * write_rate
+                    + cache_write_1h * write_1h_rate
                     + ct * (self._out or 0.0)
                 )
             else:
