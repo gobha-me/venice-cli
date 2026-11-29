@@ -100,7 +100,7 @@ def probe(args, tasks: list[dict]) -> dict:
 
 def parse_answers(content: str, tasks: list[dict]) -> list[dict]:
     text = content.strip()
-    fence = re.fullmatch(r"```(?:json)?[ \t]*\n(.*)\n```", text, flags=re.DOTALL)
+    fence = re.fullmatch(r"```(?:json)?[ \t]*\r?\n(.*)\r?\n```", text, flags=re.DOTALL)
     answers = json.loads(fence[1] if fence else text, object_pairs_hook=unique_fields)
     expected = {task["id"] for task in tasks}
     if not isinstance(answers, dict) or answers.keys() != expected:
@@ -259,26 +259,27 @@ def main(argv=None) -> int:
     try:
         tasks = load_tasks(args.tasks)
         args.output_dir.mkdir(parents=True, exist_ok=True)
-        issues = open_issues()
-        reply = probe(args, tasks)
-        results = parse_answers(reply["final"], tasks)
-        report = {
-            "model": reply["model"],
-            "tools": reply["tools"],
-            "max_spend_usd": max_spend,
-            "effective_max_spend_usd": reply["effective_max_spend_usd"],
-            "tools_by_command": reply["tools_by_command"],
-            "tool_notes_by_command": reply.get("tool_notes_by_command", {}),
-            "cost_upper_bound_usd": reply["cost_upper_bound_usd"],
-            "usage": reply["usage"],
-            "results": results,
-            "draft_issues": draft_gaps(results, issues),
-        }
+        # Reserve writable staging space before the paid completion.
         # Publish both reports together. An interrupted or concurrent run cannot
         # replace a previous report or leave it paired with a different run.
         with tempfile.TemporaryDirectory(prefix=".tool-fit-", dir=args.output_dir) as directory:
             staging = Path(directory) / "report"
             staging.mkdir()
+            issues = open_issues()
+            reply = probe(args, tasks)
+            results = parse_answers(reply["final"], tasks)
+            report = {
+                "model": reply["model"],
+                "tools": reply["tools"],
+                "max_spend_usd": max_spend,
+                "effective_max_spend_usd": reply["effective_max_spend_usd"],
+                "tools_by_command": reply["tools_by_command"],
+                "tool_notes_by_command": reply.get("tool_notes_by_command", {}),
+                "cost_upper_bound_usd": reply["cost_upper_bound_usd"],
+                "usage": reply["usage"],
+                "results": results,
+                "draft_issues": draft_gaps(results, issues),
+            }
             (staging / "report.json").write_text(
                 json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8"
             )
