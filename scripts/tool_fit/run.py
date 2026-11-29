@@ -17,7 +17,7 @@ HERE = Path(__file__).resolve().parent
 REPO = "gobha-me/venice-cli"
 GAP_LABEL = "tool-gap"
 AGENT = "Agent: Codex (gpt-6.2-sol)"
-MARKER = re.compile(r"<!-- tool-fit-gap: ([a-z0-9-]+) -->[ \t]*")
+MARKER = re.compile(r" {0,3}<!-- tool-fit-gap: ([a-z0-9-]+) -->[ \t]*")
 CODE_FENCE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")
 PROMPT = """Access the tools available to see if everything is available to accomplish
 each task below. Assess the tool definitions without executing the tasks. We are also
@@ -84,7 +84,7 @@ def open_issues() -> list[dict]:
 
 def probe(args, tasks: list[dict]) -> dict:
     command = [str(HERE.parents[1] / "bin" / "venice"), "chat", "--tool-fit", "--json",
-               "--max-spend", str(args.max_spend), "--max-tokens", str(args.max_tokens)]
+               "--max-spend", args.max_spend, "--max-tokens", str(args.max_tokens)]
     if args.model:
         command.extend(["--model", args.model])
     if args.mcp:
@@ -246,11 +246,16 @@ def main(argv=None) -> int:
     parser.add_argument("--output-dir", type=Path, default=Path("tool-fit-report"),
                         help="Parent directory for a new report directory (default: tool-fit-report)")
     parser.add_argument("--model", help="Venice function-calling model id")
-    parser.add_argument("--max-spend", required=True, type=float, help="Total run cap in USD")
+    parser.add_argument("--max-spend", required=True, help="Total run cap in USD")
     parser.add_argument("--max-tokens", type=int, default=4096, help="Completion token limit")
     parser.add_argument("--mcp", action="append", help="Include a registered MCP server (repeatable)")
     args = parser.parse_args(argv)
-    if not math.isfinite(args.max_spend) or args.max_spend <= 0 or args.max_tokens <= 0:
+    # Validate and report the amount as a number, but forward the original cap text.
+    try:
+        max_spend = float(args.max_spend)
+    except ValueError:
+        parser.error("--max-spend must be a number")
+    if not math.isfinite(max_spend) or max_spend <= 0 or args.max_tokens <= 0:
         parser.error("--max-spend and --max-tokens must be positive and finite")
 
     try:
@@ -262,7 +267,7 @@ def main(argv=None) -> int:
         report = {
             "model": reply["model"],
             "tools": reply["tools"],
-            "max_spend_usd": args.max_spend,
+            "max_spend_usd": max_spend,
             "effective_max_spend_usd": reply["effective_max_spend_usd"],
             "tools_by_command": reply["tools_by_command"],
             "tool_notes_by_command": reply.get("tool_notes_by_command", {}),

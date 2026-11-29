@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import contextlib
 import json
-import math
 import os
 import sys
 import time
@@ -213,12 +212,12 @@ def register(subparsers) -> None:
         "(default: 8; 0 = unlimited, run until the model stops).",
     )
     ag.add_argument(
-        "--max-spend", type=_numeric.non_negative_float, default=None, metavar="USD",
+        "--max-spend", type=_numeric.non_negative_decimal, default=None, metavar="USD",
         help="Per-call auto-approve cap for paid tools (default: $0.10 / "
         "$VENICE_MCP_MAX_SPEND). Over-cap calls prompt on a TTY.",
     )
     ag.add_argument(
-        "--session-max-spend", type=_numeric.finite_float, default=None, metavar="USD",
+        "--session-max-spend", type=_numeric.finite_decimal, default=None, metavar="USD",
         dest="session_max_spend",
         help="Cap total chat-completion spend for this session (#66). Meters the "
         "model's own calls (not just paid tools) from server token usage; at the "
@@ -491,9 +490,21 @@ def _run(args) -> int:
         print(f"chat: {e}", file=sys.stderr)
         return 2
     _session.apply_to_args(args, session, "chat")
-    userconfig.apply_defaults(args, "chat")
+    tool_fit = getattr(args, "tool_fit", False)
+    if tool_fit:
+        userconfig.apply_defaults(
+            args, "chat", userconfig.load_config(parse_float=Decimal),
+            coercers={"max_spend": _numeric.non_negative_decimal,
+                      "session_max_spend": _numeric.finite_decimal},
+        )
+    else:
+        userconfig.apply_defaults(args, "chat")
+        for key in ("max_spend", "session_max_spend"):
+            value = getattr(args, key, None)
+            if isinstance(value, Decimal):
+                setattr(args, key, float(value))
     userconfig.apply_literals(args, compact_loss_policy="aggressive")
-    if getattr(args, "tool_fit", False):
+    if tool_fit:
         message = _resolve_message(args)
         if (not message or not message.strip() or session is not None
                 or _agent.wants_interactive(args, message)):
@@ -917,12 +928,7 @@ def _run_tool_fit(args, message: str) -> int:
         # A negative session cap is uncapped. Zero still blocks paid probes.
         if session_cap is not None and 0 <= session_cap < cap:
             cap, cap_flag = session_cap, "--session-max-spend"
-        cost_bound = float(quote)
-        # The shared gate takes floats. Round up if conversion lowered the bound
-        # so a quote just above the cap cannot pass as equal to it.
-        if Decimal(str(cost_bound)) < quote:
-            cost_bound = math.nextafter(cost_bound, math.inf)
-        gate = _mcp.check_spend(cost_bound, confirm=False, max_spend=cap, label="chat tool-fit")
+        gate = _mcp.check_spend(quote, confirm=False, max_spend=cap, label="chat tool-fit")
         if gate is not None:
             print(f"chat: tool-fit cost bound ${quote} exceeds {cap_flag} ${cap}",
                   file=sys.stderr)
@@ -1002,8 +1008,8 @@ def _run_tool_fit(args, message: str) -> int:
         print(json.dumps({"final": content, "model": model, "tools": list(tools),
                           "tools_by_command": tools_by_command,
                           "tool_notes_by_command": tool_notes_by_command,
-                          "cost_upper_bound_usd": cost_bound,
-                          "effective_max_spend_usd": cap, "usage": usage_report},
+                          "cost_upper_bound_usd": float(quote),
+                          "effective_max_spend_usd": float(cap), "usage": usage_report},
                          allow_nan=False))
     else:
         print(content)

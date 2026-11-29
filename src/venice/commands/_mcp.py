@@ -66,10 +66,10 @@ def import_mcp(label: str):
 DEFAULT_MCP_MAX_SPEND = 0.10  # USD: auto-approve ceiling for a single tool call
 
 
-def resolve_max_spend(max_spend: Optional[float]) -> float:
+def resolve_max_spend(max_spend: Optional[_numeric.Amount]) -> _numeric.Amount:
     """Cap precedence: explicit arg -> $VENICE_MCP_MAX_SPEND -> DEFAULT."""
     if max_spend is not None:
-        return _numeric.non_negative_float(max_spend)
+        return _numeric.non_negative_amount(max_spend)
     env = os.environ.get("VENICE_MCP_MAX_SPEND")
     if env:
         return _numeric.non_negative_float(env)
@@ -77,8 +77,8 @@ def resolve_max_spend(max_spend: Optional[float]) -> float:
 
 
 def check_spend(
-    cost: Optional[float], *, confirm: bool, max_spend: Optional[float], label: str,
-    hard_max_spend: Optional[float] = None,
+    cost: Optional[_numeric.Amount], *, confirm: bool, max_spend: Optional[_numeric.Amount],
+    label: str, hard_max_spend: Optional[_numeric.Amount] = None,
     require_confirmation: bool = False,
 ) -> Optional[dict]:
     """Gate a paid call. None => proceed; dict => the host must re-call with confirm.
@@ -93,12 +93,12 @@ def check_spend(
         return _err(f"{label}: invalid max_spend: {e}")
     if cost is not None:
         try:
-            cost = _numeric.non_negative_float(cost)
+            cost = _numeric.non_negative_amount(cost)
         except ValueError as e:
             return _err(f"{label}: invalid estimated cost: {e}")
     if hard_max_spend is not None:
         try:
-            hard_cap = _numeric.non_negative_float(hard_max_spend)
+            hard_cap = _numeric.non_negative_amount(hard_max_spend)
         except ValueError as e:
             return _err(f"{label}: invalid operator spend ceiling: {e}")
         if cost is not None and _shared.over_budget(cost, hard_cap):
@@ -124,8 +124,8 @@ def check_spend(
             )
         return {
             "status": "confirmation_required",
-            "estimated_cost_usd": cost,
-            "max_spend_usd": cap,
+            "estimated_cost_usd": float(cost) if cost is not None else None,
+            "max_spend_usd": float(cap),
             "message": message,
         }
     return None
