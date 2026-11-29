@@ -869,7 +869,14 @@ def _run_tool_fit(args, message: str) -> int:
     content = _redact.redact_text(content, client.api_key)
     if args.json:
         ledger = _agent.usage_ledger(args, models, model)
-        ledger.record(response.get("usage"))
+        usage = response.get("usage")
+        pricing = _agent._pricing_for(models, model)
+        extended = pricing.get("extended")
+        # The provider prices the whole completion at the tier of the reported input.
+        if (extended is not None and isinstance(usage, dict)
+                and _agent._as_int(usage.get("prompt_tokens")) > extended["context_token_threshold"]):
+            ledger.bind_pricing({**pricing, **extended})
+        ledger.record(usage)
         print(json.dumps({"final": content, "model": model, "tools": list(tools),
                           "cost_upper_bound_usd": float(quote), "usage": ledger.to_dict()},
                          allow_nan=False))
