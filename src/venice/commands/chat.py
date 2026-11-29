@@ -770,7 +770,7 @@ def _tool_fit_tools(args, chat_tools, client, models, model):
     root = os.getcwd()
     doc = userconfig.load_config()
     code_args = SimpleNamespace(
-        assets=None, planner=None, scout=None, spawn=None,
+        model=None, assets=None, planner=None, scout=None, spawn=None,
         web_search=None, web_search_model=None, compact_loss_policy=None,
     )
     userconfig.apply_defaults(code_args, "code", doc)
@@ -782,11 +782,12 @@ def _tool_fit_tools(args, chat_tools, client, models, model):
 
     search = None
     if code_args.web_search:
-        search_model = _agent.resolve_web_search_model(models, code_args.web_search_model, model)
+        code_model = code_args.model or _models.default_model(models) or model
+        search_model = _agent.resolve_web_search_model(models, code_args.web_search_model, code_model)
         if (search_model and any(isinstance(row, dict) and row.get("id") == search_model
                                  for row in models)
                 and _agent.supports_web_search(models, search_model) is not False):
-            search = _code.web_search_tool(None, model, models=models, search_model=search_model)
+            search = _code.web_search_tool(None, code_model, models=models, search_model=search_model)
     # These factories supply schemas only. The probe never invokes the tools.
     if code_args.planner or code_args.scout:
         coding_tools.append(_code.scout_tool(None, model, root, client, {}, web_tool=search))
