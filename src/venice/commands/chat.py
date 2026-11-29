@@ -39,6 +39,7 @@ from . import (
     _session,
     _shared,
 )
+from . import code as _code_command
 
 # Named so `defaults.chat.web_search` can be validated against the same set the
 # CLI enforces, rather than only argparse seeing it. (#57)
@@ -785,26 +786,30 @@ def _tool_fit_coding_tools(code_args, client, models, doc):
     if not ok:
         return []
 
+    auxiliary, rc = _code_command._resolve_auxiliary_models(code_args, models, code_model)
+    if rc is not None:
+        return []
+
     coding_tools = _code.code_tools(
         root, client, assets=bool(code_args.assets), config=doc,
         memory=bool(code_args.planner),
     )
 
-    search = None
-    if code_args.web_search:
-        search_model = _agent.resolve_web_search_model(models, code_args.web_search_model, code_model)
-        if (search_model and any(isinstance(row, dict) and row.get("id") == search_model
-                                 for row in models)
-                and _agent.supports_web_search(models, search_model) is not False):
-            search = _code.web_search_tool(None, code_model, models=models, search_model=search_model)
     # These factories supply schemas only. The probe never invokes the tools.
+    search = None
+    search_model = auxiliary["web_search_model"]
+    if search_model is not None:
+        search = _code.web_search_tool(None, code_model, models=models, search_model=search_model)
     if code_args.planner or code_args.scout:
         coding_tools.append(_code.scout_tool(None, code_model, root, client, {}, web_tool=search))
     if code_args.planner or code_args.spawn:
         coding_tools.append(_code.spawn_tool(None, code_model, {}, coding_tools))
-    review = _review.tool_fit_review_tool(root, client, models, code_model, doc)
-    if review is not None:
-        coding_tools.append(review)
+    review_model = auxiliary["review_model"]
+    if review_model is not None:
+        coding_tools.append(_review.review_tool(
+            None, review_model, root, client, {}, include_search=True,
+            decorrelated=auxiliary["review_decorrelated"], models=models,
+        ))
     if search is not None:
         coding_tools.append(search)
     if code_args.planner:
@@ -818,7 +823,8 @@ def _tool_fit_tools(args, chat_tools, client, models):
     doc = userconfig.load_config()
     code_args = SimpleNamespace(
         model=None, root=None, assets=None, planner=None, scout=None, spawn=None,
-        web_search=None, web_search_model=None, compact_loss_policy=None,
+        web_search=None, web_search_model=None, review=None, review_model=None,
+        compact_loss_policy=None,
     )
     userconfig.apply_defaults(code_args, "code", doc)
     userconfig.apply_literals(code_args, compact_loss_policy="evidence")
