@@ -249,6 +249,43 @@ class AudioPlayerBoundaryTests(unittest.TestCase):
         )
         self.assertFalse(unexpected_call.exists())
 
+    def test_path_entry_with_symlink_and_parent_selects_physical_player(self):
+        physical_bin = self.root / "physical player tools"
+        child = physical_bin / "child"
+        child.mkdir(parents=True)
+        (self.bin / "linked child").symlink_to(child, target_is_directory=True)
+        self.install_player("ffplay", status=39).rename(physical_bin / "ffplay")
+        self.install_player("aplay", executable=False)
+        unexpected_call = self.root / "mpg123 invocation"
+        fallback = self.bin / "mpg123"
+        fallback.write_text(
+            f"#!/bin/sh\n: > {shlex.quote(str(unexpected_call))}\n",
+            encoding="utf-8",
+        )
+        fallback.chmod(0o755)
+        linked_entry = self.bin / "linked child" / ".."
+        search_path = os.pathsep.join((str(linked_entry), str(self.bin)))
+
+        with (
+            patch.dict(os.environ, {"PATH": search_path}),
+            contextlib.redirect_stderr(io.StringIO()) as errors,
+        ):
+            selected, _ = audio_player.find_player()
+            self.assertEqual(selected, "ffplay")
+            self.assertIs(audio_player.play(self.audio), False)
+
+        self.assertEqual(
+            errors.getvalue(), f"ffplay exited 39; saved to {self.audio}\n"
+        )
+        self.assertEqual(
+            self.recorded_call(),
+            {
+                "player": "ffplay",
+                "argv": ["-nodisp", "-autoexit", "-loglevel", "quiet", str(self.audio)],
+            },
+        )
+        self.assertFalse(unexpected_call.exists())
+
     def test_non_directory_path_entry_does_not_hide_player_failure(self):
         path_file = self.root / "not a directory"
         path_file.touch()
