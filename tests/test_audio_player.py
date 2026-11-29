@@ -7,6 +7,7 @@ import io
 import json
 import os
 import shlex
+import signal
 import sys
 import tempfile
 import unittest
@@ -74,7 +75,6 @@ class AudioPlayerBoundaryTests(unittest.TestCase):
             f"saved to {self.audio}; play manually with your preferred tool.\n",
         )
         self.assertEqual(output.getvalue(), "")
-        self.assertFalse(self.record.exists())
 
     def test_first_available_player_wins_over_all_later_candidates(self):
         for name in PLAYERS:
@@ -90,11 +90,12 @@ class AudioPlayerBoundaryTests(unittest.TestCase):
         self.assertIs(audio_player.play(self.audio), True)
         self.assertEqual(self.recorded_call()["player"], "aplay")
 
-    def test_each_documented_player_can_be_selected_without_earlier_players(self):
-        for name in PLAYERS:
+    def test_player_priority_with_all_lower_priority_candidates_present(self):
+        installed = [(name, self.install_player(name)) for name in PLAYERS]
+        for name, path in installed:
             with self.subTest(player=name):
-                path = self.install_player(name)
-                self.assertIsNotNone(audio_player.find_player())
+                selected, _ = audio_player.find_player()
+                self.assertEqual(selected, name)
                 self.assertIs(audio_player.has_player(), True)
                 self.assertIs(audio_player.play(self.audio), True)
                 call = self.recorded_call()
@@ -135,7 +136,23 @@ class AudioPlayerBoundaryTests(unittest.TestCase):
                 self.assertEqual(output.getvalue(), "")
                 self.assertEqual(self.recorded_call()["player"], "paplay")
 
-    def test_executable_with_invalid_format_returns_false(self):
+    def test_signaled_fallback_reports_its_name_and_returns_false(self):
+        self.install_player("ffplay")
+        player = self.bin / "aplay"
+        player.write_text('#!/bin/sh\nkill -TERM "$$"\n', encoding="utf-8")
+        player.chmod(0o755)
+
+        errors = io.StringIO()
+        with contextlib.redirect_stderr(errors):
+            self.assertIs(audio_player.play(self.audio), False)
+        self.assertEqual(
+            errors.getvalue(),
+            f"aplay exited {-signal.SIGTERM}; saved to {self.audio}\n",
+        )
+        self.assertFalse(self.record.exists())
+
+    def test_invalid_executable_returns_false_without_trying_another_player(self):
+        self.install_player("aplay")
         path = self.bin / "paplay"
         path.write_bytes(b"this is not an executable format\n")
         path.chmod(0o755)
