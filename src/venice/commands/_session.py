@@ -202,19 +202,12 @@ def _leading_system_count(messages: list) -> int:
 def _read_json(path: str):
     try:
         raw = Path(path).read_text(encoding="utf-8")
-        return json.loads(raw, parse_constant=_numeric.reject_json_constant)
     except OSError as e:
         raise SessionError(f"cannot read session {path}: {e}")
+    try:
+        return json.loads(raw, parse_constant=_numeric.reject_json_constant)
     except ValueError as e:
         raise SessionError(f"invalid session JSON in {path}: {e}")
-
-
-def _read_envelope(path: Path, session_id: str) -> Session:
-    """Read and validate a stored session envelope from a resolved path."""
-    data = _read_json(str(path))
-    if not isinstance(data, dict):
-        raise SessionError(f"session {session_id!r} is malformed (expected an envelope)")
-    return Session.from_envelope(data)
 
 
 def _resolve_zone_path(session_id: str) -> Path:
@@ -277,7 +270,10 @@ def load(ref: str, command: str) -> Session:
     path = _resolve_zone_path(ref)
     if not path.is_file():
         raise SessionError(f"no session {ref!r} in {_sessions_dir()}")
-    s = _read_envelope(path, ref)
+    data = _read_json(str(path))
+    if not isinstance(data, dict):
+        raise SessionError(f"session {ref!r} is malformed (expected an envelope)")
+    s = Session.from_envelope(data)
     s.id = ref  # in-place resume keeps the store identity
     s.context_archive_source = str(context_archive_dir(ref))
     return s
