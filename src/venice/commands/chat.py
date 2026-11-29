@@ -865,7 +865,7 @@ def _run_tool_fit(args, message: str) -> int:
             return 1
         cap, cap_flag = args.max_spend, "--max-spend"
         session_cap = args.session_max_spend
-        if session_cap is not None and 0 < session_cap < cap:
+        if session_cap is not None and session_cap < cap:
             cap, cap_flag = session_cap, "--session-max-spend"
         if quote > Decimal(str(cap)):
             print(f"chat: tool-fit cost bound ${quote} exceeds {cap_flag} ${cap}",
