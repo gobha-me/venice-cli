@@ -169,6 +169,40 @@ class AudioPlayerBoundaryTests(unittest.TestCase):
                 self.assertEqual(output.getvalue(), "")
                 self.assertEqual(self.recorded_call()["player"], "paplay")
 
+    def test_noisy_player_failure_reports_only_the_playback_diagnostic(self):
+        self.install_player("aplay")  # Only the fallback writes the invocation record.
+        player = self.bin / "paplay"
+        player.write_text(
+            _python_launcher(
+                "import sys\n"
+                "print('player stdout')\n"
+                "print('player stderr', file=sys.stderr)\n"
+                "raise SystemExit(7)\n"
+            ),
+            encoding="utf-8",
+        )
+        player.chmod(0o755)
+        probe = (
+            "import sys\n"
+            "from pathlib import Path\n"
+            "from venice import audio_player\n"
+            "print(repr(audio_player.play(Path(sys.argv[1]))))\n"
+        )
+        import_root = Path(audio_player.__file__).resolve().parents[1]
+
+        result = subprocess.run(
+            [sys.executable, "-c", probe, str(self.audio)],
+            env={**os.environ, "PYTHONPATH": str(import_root)},
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=10,
+        )
+
+        self.assertEqual(result.stdout, "False\n")
+        self.assertEqual(result.stderr, f"paplay exited 7; saved to {self.audio}\n")
+        self.assertFalse(self.record.exists())
+
     def test_nonzero_fallback_exit_preserves_audio_and_runs_only_selected_player(self):
         self.install_player("aplay", status=255)
         unexpected_call = self.root / "unexpected ffplay invocation"
@@ -286,6 +320,21 @@ class AudioPlayerBoundaryTests(unittest.TestCase):
         self.assertIs(audio_player.has_player(), False)
         with contextlib.redirect_stderr(io.StringIO()):
             self.assertIs(audio_player.play(self.audio), False)
+
+    def test_player_symlink_becomes_available_when_its_target_is_executable(self):
+        target_name = "local player implementation"
+        (self.bin / "paplay").symlink_to(target_name)
+        self.assertIs(audio_player.has_player(), False)
+
+        target = self.install_player(target_name, executable=False)
+        self.assertIs(audio_player.has_player(), False)
+        target.chmod(0o755)
+
+        self.assertIs(audio_player.has_player(), True)
+        self.assertIs(audio_player.play(self.audio), True)
+        self.assertEqual(
+            self.recorded_call(), {"player": target_name, "argv": [str(self.audio)]}
+        )
 
     def test_spaces_in_player_and_audio_paths_are_single_arguments(self):
         self.install_player("paplay")
