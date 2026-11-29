@@ -110,13 +110,33 @@ class AudioPlayerBoundaryTests(unittest.TestCase):
         self.assertIs(audio_player.play(self.audio), True)
         self.assertEqual(self.recorded_call()["player"], "aplay")
 
+    def test_executable_later_on_path_wins_over_lower_priority_player(self):
+        later = self.root / "more player tools"
+        later.mkdir()
+        self.install_player("paplay").rename(later / "paplay")
+        self.install_player("paplay", executable=False)
+        self.install_player("aplay")
+        search_path = os.pathsep.join((str(self.bin), str(later)))
+
+        with patch.dict(os.environ, {"PATH": search_path}):
+            self.assertIs(audio_player.play(self.audio), True)
+        self.assertEqual(
+            self.recorded_call(),
+            {"player": "paplay", "argv": [str(self.audio)]},
+        )
+
     def test_only_non_executable_candidate_is_not_a_player(self):
         self.install_player("paplay", executable=False)
         self.assertIsNone(audio_player.find_player())
         self.assertIs(audio_player.has_player(), False)
-        with contextlib.redirect_stderr(io.StringIO()):
+        errors = io.StringIO()
+        with contextlib.redirect_stderr(errors):
             self.assertIs(audio_player.play(self.audio), False)
-        self.assertFalse(self.record.exists())
+        self.assertEqual(
+            errors.getvalue(),
+            "no audio player found (tried " + "/".join(PLAYERS) + ")\n"
+            f"saved to {self.audio}; play manually with your preferred tool.\n",
+        )
 
     def test_nonzero_exit_returns_false_without_trying_another_player(self):
         self.install_player("aplay")
