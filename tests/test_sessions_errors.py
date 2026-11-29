@@ -346,6 +346,47 @@ class SessionsErrorTests(unittest.TestCase):
             ((2, "", "sessions: empty steering message\n"), before),
         )
 
+    def test_existing_empty_store_lists_as_empty_and_has_no_latest_target(self):
+        self.store.mkdir()
+
+        for args, expected in (
+            (("ls",), (0, "", EMPTY_STORE)),
+            (("ls", "--json"), (0, "[]\n", "")),
+            (("send", "latest", "hello"), (1, "", NO_CODE_SESSION)),
+        ):
+            with self.subTest(args=args):
+                self.assertEqual((self._run(*args), self._snapshot()), (expected, {}))
+
+    def test_show_invalid_utf8_reports_corrupt_json_and_preserves_bytes(self):
+        self.store.mkdir()
+        path = self.store / "broken.json"
+        path.write_bytes(b"\xff")
+        before = self._snapshot()
+        message = (
+            f"sessions: invalid session JSON in {path}: "
+            "'utf-8' codec can't decode byte 0xff in position 0: invalid start byte\n"
+        )
+
+        with self.subTest(check="diagnostic"):
+            self.assertEqual(self._run("show", "broken"), (1, "", message))
+        self.assertEqual(self._snapshot(), before)
+
+    def test_discovery_skips_session_with_invalid_utf8_without_rewriting_it(self):
+        self.store.mkdir()
+        (self.store / "broken.json").write_bytes(
+            b'{"command":"code","messages":[{"role":"user","content":"\xff"}]}'
+        )
+        before = self._snapshot()
+
+        for args, expected in (
+            (("ls", "--json"), (0, "[]\n", "")),
+            (("send", "latest", "hello"), (1, "", NO_CODE_SESSION)),
+        ):
+            with self.subTest(args=args):
+                self.assertEqual(
+                    (self._run(*args), self._snapshot()), (expected, before)
+                )
+
 
 if __name__ == "__main__":
     unittest.main()
