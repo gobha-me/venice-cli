@@ -153,6 +153,27 @@ class AudioPlayerBoundaryTests(unittest.TestCase):
         self.assertIs(audio_player.play(self.audio), True)
         self.assertEqual(self.recorded_call()["player"], "aplay")
 
+    def test_preferred_player_takes_over_after_it_becomes_executable(self):
+        preferred = self.install_player("paplay", executable=False)
+        self.install_player("aplay", status=17)
+        errors = io.StringIO()
+
+        with contextlib.redirect_stderr(errors):
+            self.assertIs(audio_player.play(self.audio), False)
+
+        self.assertEqual(errors.getvalue(), f"aplay exited 17; saved to {self.audio}\n")
+        self.assertEqual(
+            self.recorded_call(), {"player": "aplay", "argv": ["-q", str(self.audio)]}
+        )
+
+        self.record.unlink()
+        preferred.chmod(0o755)
+
+        self.assertIs(audio_player.play(self.audio), True)
+        self.assertEqual(
+            self.recorded_call(), {"player": "paplay", "argv": [str(self.audio)]}
+        )
+
     def test_directory_named_like_player_is_not_selected(self):
         (self.bin / "paplay").mkdir(mode=0o755)
         self.install_player("aplay")
@@ -523,6 +544,42 @@ class AudioPlayerBoundaryTests(unittest.TestCase):
 
         self.assertEqual(result.stdout, "True\n")
         self.assertEqual(result.stderr, "")
+        self.assertEqual(played.read_bytes(), saved_audio)
+        self.assertFalse(self.record.exists())
+
+    def test_player_reports_missing_audio_and_plays_after_file_is_restored(self):
+        self.install_player("aplay")  # Only the fallback writes the invocation record.
+        player = self.bin / "paplay"
+        played = self.root / "played audio"
+        player.write_text(
+            _python_launcher(
+                "import sys\n"
+                "from pathlib import Path\n"
+                "(audio,) = sys.argv[1:]\n"
+                "try:\n"
+                "    data = Path(audio).read_bytes()\n"
+                "except FileNotFoundError:\n"
+                "    raise SystemExit(31)\n"
+                f"Path({str(played)!r}).write_bytes(data)\n"
+            ),
+            encoding="utf-8",
+        )
+        player.chmod(0o755)
+        audio = self.audio.with_name("mix 音 second take.wav")
+        self.audio.rename(audio)
+        saved_audio = audio.read_bytes()
+        audio.unlink()
+        errors = io.StringIO()
+
+        with contextlib.redirect_stderr(errors):
+            self.assertIs(audio_player.play(audio), False)
+
+        self.assertEqual(errors.getvalue(), f"paplay exited 31; saved to {audio}\n")
+        self.assertFalse(self.record.exists())
+
+        audio.write_bytes(saved_audio)
+
+        self.assertIs(audio_player.play(audio), True)
         self.assertEqual(played.read_bytes(), saved_audio)
         self.assertFalse(self.record.exists())
 
