@@ -730,9 +730,10 @@ def _tool_fit_tools(args, chat_tools, client, models, model):
     doc = userconfig.load_config()
     code_args = SimpleNamespace(
         assets=None, planner=None, scout=None, spawn=None,
-        web_search=None, web_search_model=None,
+        web_search=None, web_search_model=None, compact_loss_policy=None,
     )
     userconfig.apply_defaults(code_args, "code", doc)
+    userconfig.apply_literals(code_args, compact_loss_policy="evidence")
     coding_tools = _code.code_tools(
         root, client, assets=code_args.assets is not False, config=doc,
         memory=bool(code_args.planner),
@@ -761,6 +762,9 @@ def _tool_fit_tools(args, chat_tools, client, models, model):
 
     for tool in coding_tools:
         tools.setdefault(tool.name, tool)
+    if "evidence" in (args.compact_loss_policy, code_args.compact_loss_policy):
+        archive = _context_archive.archive_tool(_context_archive.ContextArchive())
+        tools.setdefault(archive.name, archive)
     if args.tool:
         requested = set(args.tool)
         unavailable = requested.difference(tools)
