@@ -9,6 +9,7 @@ import json
 import os
 import shlex
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -221,6 +222,61 @@ class AudioPlayerBoundaryTests(unittest.TestCase):
         )
         selected, _ = audio_player.find_player()
         self.assertEqual(selected, "aplay")
+
+    def test_executable_socket_is_not_an_available_player(self):
+        # Bind by relative name so a long temporary directory fits sockaddr_un.
+        self.addCleanup(os.chdir, Path.cwd())
+        os.chdir(self.bin)
+
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as endpoint:
+            endpoint.bind("paplay")
+            Path("paplay").chmod(0o755)
+
+            self.assertIsNone(audio_player.find_player())
+            self.assertIs(audio_player.has_player(), False)
+            with contextlib.redirect_stderr(io.StringIO()) as errors:
+                self.assertIs(audio_player.play(self.audio), False)
+
+        self.assertEqual(
+            errors.getvalue(),
+            f"no audio player found (tried {'/'.join(PLAYERS)})\n"
+            f"saved to {self.audio}; play manually with your preferred tool.\n",
+        )
+
+    def test_pipe_symlink_does_not_hide_executable_with_same_name_later_on_path(self):
+        later = self.root / "more player tools"
+        later.mkdir()
+        self.install_player("paplay", status=53).rename(later / "paplay")
+
+        pipe = self.bin / "pipe target"
+        os.mkfifo(pipe)
+        pipe.chmod(0o755)
+        (self.bin / "paplay").symlink_to(pipe.name)
+
+        fallback_record = self.root / "fallback invocation"
+        fallback = self.bin / "aplay"
+        fallback.write_text(
+            f"#!/bin/sh\nprintf '%s\\n' \"$@\" > {shlex.quote(str(fallback_record))}\n",
+            encoding="utf-8",
+        )
+        fallback.chmod(0o755)
+
+        search_path = os.pathsep.join((str(self.bin), str(later)))
+        with (
+            patch.dict(os.environ, {"PATH": search_path}),
+            contextlib.redirect_stderr(io.StringIO()) as errors,
+        ):
+            selected, _ = audio_player.find_player()
+            self.assertEqual(selected, "paplay")
+            self.assertIs(audio_player.play(self.audio), False)
+
+        self.assertEqual(
+            errors.getvalue(), f"paplay exited 53; saved to {self.audio}\n"
+        )
+        self.assertEqual(
+            self.recorded_call(), {"player": "paplay", "argv": [str(self.audio)]}
+        )
+        self.assertFalse(fallback_record.exists())
 
     def test_executable_later_on_path_wins_over_lower_priority_player(self):
         later = self.root / "more player tools"
