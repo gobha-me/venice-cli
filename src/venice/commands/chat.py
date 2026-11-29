@@ -191,7 +191,8 @@ def register(subparsers) -> None:
     ag.add_argument(
         "--tool-fit", action="store_true",
         help="Ask one model turn to assess the chat and coding tool schemas without "
-        "running tools. Give a message, --max-spend (total USD), and --max-tokens. "
+        "running tools. Requires the OpenAI SDK, a message, --max-spend (total USD), "
+        "and --max-tokens. "
         "Search schemas follow chat and code web-search settings. Include video with "
         "defaults.code.assets=true or select it with --tool venice_video.",
     )
@@ -768,9 +769,6 @@ def _tool_fit_quote(models, model, max_tokens) -> Optional[Decimal]:
 
 
 def _tool_fit_coding_tools(code_args, client, models, doc):
-    if _openai.import_openai("code") is None:
-        return []
-
     root = os.path.realpath(code_args.root or os.environ.get(config.ENV_CODE_ROOT) or os.getcwd())
     if not os.path.isdir(root):
         print(f"chat tool-fit: coding root is not a directory: {root}", file=sys.stderr)
@@ -861,6 +859,9 @@ def _tool_fit_tools(args, chat_tools, client, models, model):
 def _run_tool_fit(args, message: str) -> int:
     if args.max_spend is None or args.max_tokens is None or args.max_tokens <= 0:
         print("chat: --tool-fit needs --max-spend and a positive --max-tokens", file=sys.stderr)
+        return 2
+    # Chat and code both require the SDK to run the tools being assessed.
+    if _openai.import_openai("chat --tool-fit") is None:
         return 2
     try:
         client = build_client_from_auth()

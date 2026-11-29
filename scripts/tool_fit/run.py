@@ -209,7 +209,11 @@ def render_markdown(report: dict) -> str:
                       f"**Success hint** {row['success_hint']}", ""])
         for field, label in (("missing_tools", "Missing tools"), ("time_savers", "Time-savers")):
             lines.extend([f"**{label}**", ""])
-            lines.extend(f"- `{gap['key']}` — {gap['summary'].strip()}" for gap in row[field])
+            for gap in row[field]:
+                # Indent the summary as a code block within the list item.
+                lines.extend([f"- `{gap['key']}`", ""])
+                lines.extend(f"      {line}" if line else ""
+                             for line in gap["summary"].strip().splitlines())
             if not row[field]:
                 lines.append("None reported.")
             lines.append("")
