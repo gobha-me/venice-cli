@@ -49,6 +49,7 @@ class TestToolFitChat(unittest.TestCase):
         patches.enter_context(mock.patch.object(
             chat.userconfig, "load_config", return_value=self.config,
         ))
+        patches.enter_context(mock.patch.object(chat._openai, "import_openai", return_value=object()))
         self.index = patches.enter_context(mock.patch.object(
             chat._code._index, "discover_store", return_value=None,
         ))
@@ -80,6 +81,7 @@ class TestToolFitChat(unittest.TestCase):
 
     def test_sends_one_completion_with_available_code_asset_search_and_mcp_schemas(self):
         self.index.return_value = Path("test-index")
+        self.config["defaults"]["code"] = {"assets": True}
         prompt = "Assess whether you can find the official documentation."
         rc, out, err = self.run_probe(
             "--mcp", "docs", "--web-search", "on", "--web-scraping", "--x-search",
@@ -93,7 +95,9 @@ class TestToolFitChat(unittest.TestCase):
         route, payload = self.client.post_json.call_args.args
         self.assertEqual(route, "/chat/completions")
         self.assertEqual(payload["model"], "probe-model")
-        self.assertEqual(payload["messages"], [{"role": "user", "content": prompt}])
+        system, user = payload["messages"]
+        self.assertEqual(system["role"], "system")
+        self.assertEqual(user, {"role": "user", "content": prompt})
         self.assertEqual(payload["max_tokens"], 128)
         self.assertFalse(payload["stream"])
         self.assertEqual(payload["tool_choice"], "none")
@@ -115,11 +119,24 @@ class TestToolFitChat(unittest.TestCase):
         self.assertEqual(reply["final"], ASSESSMENT)
         self.assertEqual(reply["model"], "probe-model")
         self.assertCountEqual(reply["tools"], schemas.keys())
+        inventory = reply["tools_by_command"]
+        self.assertIn(json.dumps(inventory), system["content"].splitlines())
+        self.assertEqual(set(inventory), {"venice chat --tools", "venice code"})
+        chat_tools = set(inventory["venice chat --tools"])
+        code_tools = set(inventory["venice code"])
+        shared = {"venice_image", "project_search", "reindex"}
+        chat_only = {"venice_web_search", "docs_find"}
+        code_only = {"read_file", "edit_file", "venice_video"}
+        self.assertLessEqual(shared | chat_only, chat_tools)
+        self.assertLessEqual(shared | code_only, code_tools)
+        self.assertTrue(chat_tools.isdisjoint(code_only))
+        self.assertTrue(code_tools.isdisjoint(chat_only))
+        self.assertEqual(chat_tools | code_tools, set(schemas))
         self.assertEqual(reply["usage"]["prompt_tokens"], 41)
         self.assertEqual(reply["usage"]["completion_tokens"], 23)
         self.assertEqual(reply["usage"]["tools"], {})
 
-    def test_excludes_unavailable_web_search_and_respects_no_mcp_over_config(self):
+    def test_excludes_unavailable_schemas_and_respects_no_mcp_over_config(self):
         self.capabilities["supportsWebSearch"] = False
 
         rc, out, err = self.run_probe("--no-mcp")
@@ -131,6 +148,41 @@ class TestToolFitChat(unittest.TestCase):
         self.assertNotIn("docs_find", tools)
         self.assertNotIn("project_search", tools)
         self.assertNotIn("reindex", tools)
+        self.assertNotIn("venice_video", tools)
+
+    def test_reports_native_chat_citations_separately_from_code_search(self):
+        self.config["defaults"]["code"] = {"web_search": True}
+        search_name = "venice_web_search"
+        for options, expected in (
+            ((), "Citations are off."),
+            (("--web-citations",), "is enabled and requests source URLs."),
+        ):
+            with self.subTest(options=options):
+                self.client.post_json.reset_mock()
+                rc, out, err = self.run_probe(
+                    "--no-mcp", "--web-search", "on", "--tool", search_name, *options,
+                )
+
+                self.assertEqual(rc, 0, err)
+                self.client.post_json.assert_called_once()
+                payload = self.client.post_json.call_args.args[1]
+                params = payload["venice_parameters"]
+                self.assertEqual(params["enable_web_search"], "off")
+                self.assertNotIn("enable_web_citations", params)
+                schema, = payload["tools"]
+                self.assertEqual(schema["function"]["name"], search_name)
+                self.assertIn("per-command inventory", schema["function"]["description"])
+                reply = json.loads(out)
+                self.assertEqual(reply["tools_by_command"], {
+                    "venice chat --tools": [search_name],
+                    "venice code": [search_name],
+                })
+                notes = reply["tool_notes_by_command"]
+                self.assertIn(expected, notes["venice chat --tools"])
+                self.assertIn("requests citations", notes["venice code"])
+                system_message = payload["messages"][0]["content"]
+                for command, note in notes.items():
+                    self.assertIn(f"For `{command}`, {note}", system_message.splitlines())
 
     def test_explicit_selection_spans_code_chat_and_mcp_schemas(self):
         selected = ["read_file", "venice_image", "docs_find"]

@@ -28,6 +28,7 @@ class TestToolFitBudget(unittest.TestCase):
             "choices": [{"message": {"content": "assessment"}, "finish_reason": "stop"}],
         }
         self.config = {}
+        self._patch(chat._openai, "import_openai", object())
         self.build_client = self._patch(chat, "build_client_from_auth", self.client)
         self._patch(chat.userconfig, "load_config", self.config)
         self._patch(chat._index, "discover_store", None)
@@ -114,7 +115,7 @@ class TestToolFitBudget(unittest.TestCase):
         self.assertIn("--max-spend", error)
 
     def test_higher_cache_rates_are_included_in_bound(self):
-        for rate in ("cache_input", "cache_write"):
+        for rate in ("cache_input", "cache_write", "cache_write_1h"):
             with self.subTest(rate=rate), mock.patch.dict(self.spec["pricing"], {rate: {"usd": 8}}):
                 status, output, error = self.invoke("--max-spend", "0.30", "--max-tokens", "4096")
 
@@ -122,6 +123,46 @@ class TestToolFitBudget(unittest.TestCase):
                 self.assertEqual(output, "")
                 self.assertIn("--max-spend", error)
                 self.client.post_json.assert_not_called()
+
+    def test_reachable_extended_tier_blocks_cap_that_covers_base_rates(self):
+        self.spec["pricing"]["extended"] = {
+            "context_token_threshold": 20_000,
+            "input": {"usd": 8},
+            "output": {"usd": 30},
+        }
+
+        # The base rates fit under $0.30 even for the full context ($0.212992).
+        # At the extended rates the full request can cost $0.385024.
+        status, output, error = self.invoke("--max-spend", "0.30", "--max-tokens", "4096")
+
+        self.assertEqual(status, 1)
+        self.assertEqual(output, "")
+        self.assertIn("cost bound $0.385024 exceeds --max-spend", error)
+        self.client.post_json.assert_not_called()
+
+    def test_reported_prompt_size_selects_rates_for_the_entire_completion(self):
+        self.spec["pricing"]["extended"] = {
+            "context_token_threshold": 20_000,
+            "input": {"usd": 8},
+            "output": {"usd": 30},
+        }
+        for prompt_tokens, rates in ((20_000, (4, 20)), (20_001, (8, 30))):
+            with self.subTest(prompt_tokens=prompt_tokens):
+                self.client.post_json.reset_mock()
+                self.client.post_json.return_value["usage"] = {
+                    "prompt_tokens": prompt_tokens,
+                    "completion_tokens": 200,
+                }
+
+                status, output, error = self.invoke("--max-spend", "0.40", "--max-tokens", "4096")
+
+                self.assertEqual(status, 0, error)
+                self.client.post_json.assert_called_once()
+                reply = json.loads(output)
+                self.assertEqual(reply["cost_upper_bound_usd"], 0.385024)
+                input_rate, output_rate = rates
+                expected = (prompt_tokens * input_rate + 200 * output_rate) / 1_000_000
+                self.assertAlmostEqual(reply["usage"]["billed_total"], expected, places=9)
 
     def test_unusable_catalog_data_blocks_before_completion(self):
         cases = (

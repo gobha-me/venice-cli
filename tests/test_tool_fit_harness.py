@@ -3,6 +3,7 @@ import contextlib
 import io
 import json
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -11,17 +12,23 @@ from unittest import mock
 from scripts.tool_fit import run as tool_fit
 
 
-TASKS_YAML = """\
-- id: images
-  description: Export product images in batches.
-  success_hint: Save each view with a transparent background.
-- id: documents
-  description: Find the design archive.
-  success_hint: Identify a searchable project folder.
-- id: code
-  description: Rename a shared helper.
-  success_hint: Update every caller.
-"""
+TASKS = [
+    {
+        "id": "images",
+        "description": "Export product images in batches.",
+        "success_hint": "Save each view with a transparent background.",
+    },
+    {
+        "id": "documents",
+        "description": "Find the design archive.",
+        "success_hint": "Identify a searchable project folder.",
+    },
+    {
+        "id": "code",
+        "description": "Rename a shared helper.",
+        "success_hint": "Update every caller.",
+    },
+]
 
 
 def answer(can_do, *, missing=(), time_savers=()):
@@ -37,7 +44,7 @@ class TestToolFitHarness(unittest.TestCase):
         workspace = tempfile.TemporaryDirectory()
         self.addCleanup(workspace.cleanup)
         self.tasks = Path(workspace.name) / "tasks.yaml"
-        self.tasks.write_text(TASKS_YAML, encoding="utf-8")
+        self.tasks.write_text(json.dumps(TASKS), encoding="utf-8")
         self.output = Path(workspace.name) / "reports"
         self.answers = {
             "code": answer("yes"),
@@ -71,8 +78,16 @@ class TestToolFitHarness(unittest.TestCase):
             body = json.dumps({
                 "final": self.content if self.content is not None else json.dumps(self.answers),
                 "model": "test-model",
-                "tools": ["read_file", "mcp_docs_search"],
+                "tools": ["mcp_docs_search", "venice_web_search", "read_file"],
+                "tools_by_command": {
+                    "venice chat --tools": ["mcp_docs_search", "venice_web_search"],
+                    "venice code": ["read_file"],
+                },
+                "tool_notes_by_command": {
+                    "venice chat --tools": "Citations are off. Enable `--web-citations` to request source URLs.",
+                },
                 "cost_upper_bound_usd": 0.20,
+                "effective_max_spend_usd": 0.22,
                 "usage": {"prompt_tokens": 200, "completion_tokens": 50},
             })
         else:
@@ -123,8 +138,15 @@ class TestToolFitHarness(unittest.TestCase):
         self.assertIn("Save each view with a transparent background.", prompt)
 
         self.assertEqual(report["model"], "test-model")
-        self.assertEqual(report["tools"], ["read_file", "mcp_docs_search"])
+        self.assertEqual(report["tools"], ["mcp_docs_search", "venice_web_search", "read_file"])
+        self.assertEqual(report["tools_by_command"], {
+            "venice chat --tools": ["mcp_docs_search", "venice_web_search"],
+            "venice code": ["read_file"],
+        })
+        search_note = "Citations are off. Enable `--web-citations` to request source URLs."
+        self.assertEqual(report["tool_notes_by_command"], {"venice chat --tools": search_note})
         self.assertEqual(report["max_spend_usd"], 0.25)
+        self.assertEqual(report["effective_max_spend_usd"], 0.22)
         self.assertEqual(report["cost_upper_bound_usd"], 0.20)
         self.assertEqual(report["usage"]["completion_tokens"], 50)
         self.assertEqual([(row["id"], row["can_do"]) for row in report["results"]],
@@ -148,6 +170,12 @@ class TestToolFitHarness(unittest.TestCase):
         self.assertIn("Export each view in one request.", export["body"])
         self.assertIn("Export archived views together.", export["body"])
         markdown = (path / "report.md").read_text(encoding="utf-8")
+        self.assertIn("Effective spend cap $0.22 USD. Requested spend cap $0.25 USD.", markdown)
+        self.assertIn(
+            "### `venice chat --tools`\n\n`mcp_docs_search`, `venice_web_search`\n\n" + search_note,
+            markdown,
+        )
+        self.assertIn("### `venice code`\n\n`read_file`\n", markdown)
         self.assertIn("Save each view with a transparent background.", markdown)
         self.assertIn("Find the archive in the project index.", markdown)
         self.assertIn("drafts/batch-image-export.md", markdown)
@@ -188,20 +216,39 @@ class TestToolFitHarness(unittest.TestCase):
         self.assertFalse((path / "drafts").exists())
         self.assertIn("--no-mcp", self.commands[1][0])
 
+    def test_non_json_tasks_use_the_yaml_loader(self):
+        source = (
+            "- id: code\n"
+            "  description: Rename a shared helper.\n"
+            "  success_hint: Update every caller.\n"
+        )
+        self.tasks.write_text(source, encoding="utf-8")
+        yaml = mock.Mock()
+        yaml.safe_load.return_value = [TASKS[2]]
+
+        with mock.patch.dict(sys.modules, {"yaml": yaml}):
+            self.assertEqual(tool_fit.load_tasks(self.tasks), [TASKS[2]])
+
+        yaml.safe_load.assert_called_once_with(source)
+
     def test_invalid_task_lists_stop_before_subprocesses(self):
         cases = {
-            "empty": "[]",
-            "malformed": "- id: [\n",
-            "duplicate": TASKS_YAML + TASKS_YAML,
-            "missing hint": "- id: images\n  description: Export product images.\n",
+            "empty": ("[]", "nonempty YAML list"),
+            "malformed": ("- id: [\n", "YAML"),
+            "duplicate": (json.dumps(TASKS + TASKS), "invalid or duplicate id"),
+            "missing hint": (
+                json.dumps([{"id": "images", "description": "Export product images."}]),
+                "requires nonempty id, description, and success_hint",
+            ),
         }
-        for name, bad_tasks in cases.items():
+        for name, (bad_tasks, error) in cases.items():
             with self.subTest(name=name):
                 self.tasks.write_text(bad_tasks, encoding="utf-8")
                 status, out, err = self.run_harness()
                 self.assertEqual(status, 1)
                 self.assertEqual(out, "")
                 self.assertIn("tool-fit:", err)
+                self.assertIn(error, err)
                 self.assertEqual(self.commands, [])
                 self.assertFalse(self.output.exists())
 

@@ -767,6 +767,48 @@ class TestCostLedger(unittest.TestCase):
         self.assertAlmostEqual(c, (800 * 3.0 + 200 * 3.75) / 1e6)
         self.assertEqual(L.cache_write_tokens, 200)
 
+    def test_one_hour_cache_writes_are_priced_separately_in_mixed_usage(self):
+        for has_aggregate in (False, True):
+            with self.subTest(has_aggregate=has_aggregate):
+                ledger = _agent.CostLedger()
+                ledger.bind_pricing({
+                    "input": {"usd": 3.0}, "cache_input": {"usd": 0.3},
+                    "cache_write": {"usd": 3.75}, "cache_write_1h": {"usd": 6.0},
+                    "output": {"usd": 15.0},
+                })
+                details = {
+                    "cached_tokens": 5000,
+                    "cache_creation_5m_input_tokens": 1000,
+                    "cache_creation_1h_input_tokens": 2000,
+                }
+                if has_aggregate:
+                    details["cache_creation_input_tokens"] = 3000
+
+                ledger.record({
+                    "prompt_tokens": 10000, "completion_tokens": 500,
+                    "prompt_tokens_details": details,
+                })
+
+                expected = (
+                    2000 * 3.0 + 5000 * 0.3 + 1000 * 3.75 + 2000 * 6.0 + 500 * 15.0
+                ) / 1e6
+                self.assertAlmostEqual(ledger.total, expected)
+                self.assertEqual(ledger.cache_read_tokens, 5000)
+                self.assertEqual(ledger.cache_write_tokens, 3000)
+                self.assertFalse(ledger.cache_write_unreported)
+
+    def test_one_hour_cache_writes_fall_back_to_standard_write_rate(self):
+        ledger = _agent.CostLedger()
+        ledger.bind_pricing({"input": {"usd": 3.0}, "cache_write": {"usd": 3.75}})
+        ledger.record({
+            "prompt_tokens": 1000, "completion_tokens": 0,
+            "prompt_tokens_details": {"cache_creation_1h_input_tokens": 250},
+        })
+
+        self.assertAlmostEqual(ledger.total, (750 * 3.0 + 250 * 3.75) / 1e6)
+        self.assertEqual(ledger.cache_write_tokens, 250)
+        self.assertFalse(ledger.cache_write_unreported)
+
     def test_cache_rates_fall_back_to_input_when_absent(self):
         # No cache_input/cache_write pricing -> cache tokens billed at input rate,
         # so the total matches the flat estimate (fallback keeps math consistent).
