@@ -114,6 +114,19 @@ class TestToolFitBudget(unittest.TestCase):
         self.assertEqual(output, "")
         self.assertIn("--max-spend", error)
 
+    def test_zero_cap_blocks_priced_completion(self):
+        for options, flag in (
+            (("--max-spend", "0"), "--max-spend"),
+            (("--max-spend", "1", "--session-max-spend", "0"), "--session-max-spend"),
+        ):
+            with self.subTest(flag=flag):
+                status, output, error = self.invoke("--max-tokens", "4096", *options)
+
+                self.assertEqual(status, 1)
+                self.assertEqual(output, "")
+                self.assertIn(f"exceeds {flag}", error)
+                self.client.post_json.assert_not_called()
+
     def test_higher_cache_rates_are_included_in_bound(self):
         for rate in ("cache_input", "cache_write", "cache_write_1h"):
             with self.subTest(rate=rate), mock.patch.dict(self.spec["pricing"], {rate: {"usd": 8}}):
@@ -138,6 +151,47 @@ class TestToolFitBudget(unittest.TestCase):
         self.assertEqual(status, 1)
         self.assertEqual(output, "")
         self.assertIn("cost bound $0.385024 exceeds --max-spend", error)
+        self.client.post_json.assert_not_called()
+
+    def test_extended_tier_does_not_apply_at_maximum_context_equal_to_threshold(self):
+        self.spec["pricing"]["extended"] = {
+            "context_token_threshold": 32_768,
+            "input": {"usd": 8},
+            "output": {"usd": 30},
+        }
+
+        status, output, error = self.invoke("--max-spend", "0.22", "--max-tokens", "4096")
+
+        self.assertEqual(status, 0, error)
+        self.assertEqual(json.loads(output)["cost_upper_bound_usd"], 0.212992)
+        self.client.post_json.assert_called_once()
+
+    def test_cheaper_extended_tier_does_not_hide_expensive_base_tier(self):
+        self.spec["pricing"]["extended"] = {
+            "context_token_threshold": 20_000,
+            "input": {"usd": 2},
+            "output": {"usd": 10},
+        }
+
+        # Full-window extended cost is $0.106496, but base cost reaches $0.16192.
+        status, output, error = self.invoke("--max-spend", "0.12", "--max-tokens", "4096")
+
+        self.assertEqual(status, 1)
+        self.assertEqual(output, "")
+        self.assertIn("cost bound $0.16192 exceeds --max-spend", error)
+        self.client.post_json.assert_not_called()
+
+    def test_reachable_extended_tier_with_missing_price_blocks_completion(self):
+        self.spec["pricing"]["extended"] = {
+            "context_token_threshold": 20_000,
+            "input": {"usd": 8},
+        }
+
+        status, output, error = self.invoke("--max-spend", "1", "--max-tokens", "4096")
+
+        self.assertEqual(status, 1)
+        self.assertEqual(output, "")
+        self.assertIn("catalog pricing", error)
         self.client.post_json.assert_not_called()
 
     def test_reported_prompt_size_selects_rates_for_the_entire_completion(self):

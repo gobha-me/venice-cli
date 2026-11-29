@@ -61,12 +61,12 @@ class TestToolFitChat(unittest.TestCase):
             "required": ["query"],
         }
         self.mcp_invoke = mock.Mock(return_value={"status": "ok"})
-        remote = chat._agent.Tool(
+        self.mcp_tool = chat._agent.Tool(
             "docs_find", "Find a document in the connected workspace.", self.mcp_schema,
             self.mcp_invoke,
         )
         self.attach = patches.enter_context(mock.patch.object(
-            chat._mcp_client, "attach", return_value=contextlib.nullcontext([remote]),
+            chat._mcp_client, "attach", return_value=contextlib.nullcontext([self.mcp_tool]),
         ))
 
     def run_probe(self, *args, prompt="Assess the available schemas.", message="-"):
@@ -211,6 +211,34 @@ class TestToolFitChat(unittest.TestCase):
                 self.assertIn("unavailable", err)
                 self.assertIn("project_search", err)
 
+    def test_unavailable_coding_model_preserves_chat_inventory(self):
+        self.client.get_json.return_value["data"].append({
+            "id": "plain-model",
+            "model_spec": {"capabilities": {"supportsFunctionCalling": False}},
+        })
+        for model in ("plain-model", "missing-model"):
+            with self.subTest(model=model):
+                self.config["defaults"]["code"] = {"model": model, "assets": True}
+                self.client.post_json.reset_mock()
+
+                rc, out, err = self.run_probe("--no-mcp", "--model", "probe-model")
+
+                self.assertEqual(rc, 0, err)
+                self.assertIn(model, err)
+                self.client.post_json.assert_called_once()
+                payload = self.client.post_json.call_args.args[1]
+                self.assertEqual(payload["model"], "probe-model")
+                reply = json.loads(out)
+                inventory = reply["tools_by_command"]
+                self.assertEqual(inventory["venice code"], [])
+                self.assertIn("venice_image", inventory["venice chat --tools"])
+                self.assertCountEqual(reply["tools"], inventory["venice chat --tools"])
+                self.assertCountEqual(
+                    [row["function"]["name"] for row in payload["tools"]], reply["tools"],
+                )
+                self.assertNotIn("read_file", reply["tools"])
+                self.assertNotIn("venice_video", reply["tools"])
+
     def test_review_schema_requires_enabled_config_and_usable_reviewer(self):
         self.client.get_json.return_value["data"].extend([
             {"id": "review-model", "model_spec": {"capabilities": {"supportsFunctionCalling": True}}},
@@ -246,6 +274,15 @@ class TestToolFitChat(unittest.TestCase):
         self.assertEqual(out, "")
         self.assertIn("server unavailable", err)
 
+    def test_unknown_mcp_server_fails_before_attach_or_completion(self):
+        rc, out, err = self.run_probe("--mcp", "missing")
+
+        self.attach.assert_not_called()
+        self.client.post_json.assert_not_called()
+        self.assertNotEqual(rc, 0)
+        self.assertEqual(out, "")
+        self.assertIn("unknown MCP server 'missing'", err)
+
     def test_tool_call_returned_by_provider_is_never_dispatched(self):
         self.client.post_json.return_value["choices"][0]["message"]["tool_calls"] = [{
             "id": "call-1",
@@ -265,6 +302,7 @@ class TestToolFitChat(unittest.TestCase):
         for choices in (
             [{"message": {"content": ASSESSMENT}, "finish_reason": "length"}],
             [{"message": {"content": "   "}, "finish_reason": "stop"}],
+            [{"message": {"content": {"docs": "yes"}}, "finish_reason": "stop"}],
             [],
         ):
             with self.subTest(choices=choices):
@@ -307,14 +345,32 @@ class TestToolFitChat(unittest.TestCase):
         self.assertEqual(out, "")
         self.assertIn("one-shot message", err)
 
-    def test_provider_error_does_not_trigger_a_second_completion(self):
-        self.client.post_json.side_effect = VeniceAPIError(
-            500, "https://venice.example.test/chat/completions", "Unavailable",
-        )
+    def test_provider_error_closes_mcp_and_does_not_retry_the_completion(self):
+        connection = mock.Mock()
 
-        rc, out, err = self.run_probe("--no-mcp")
+        @contextlib.contextmanager
+        def attach():
+            connection.open()
+            try:
+                yield [self.mcp_tool]
+            finally:
+                connection.close()
+
+        def fail_completion(*args):
+            connection.open.assert_called_once()
+            connection.close.assert_not_called()
+            raise VeniceAPIError(
+                500, "https://venice.example.test/chat/completions", "Unavailable",
+            )
+
+        self.attach.return_value = attach()
+        self.client.post_json.side_effect = fail_completion
+
+        rc, out, err = self.run_probe("--mcp", "docs")
 
         self.client.post_json.assert_called_once()
+        self.mcp_invoke.assert_not_called()
+        self.assertEqual(connection.mock_calls, [mock.call.open(), mock.call.close()])
         self.assertNotEqual(rc, 0)
         self.assertEqual(out, "")
         self.assertIn("500", err)

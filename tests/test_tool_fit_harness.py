@@ -188,6 +188,26 @@ class TestToolFitHarness(unittest.TestCase):
         self.assertNotIn("batch-image-export", [draft["key"] for draft in report["draft_issues"]])
         self.assertFalse((path / "drafts" / "batch-image-export.md").exists())
 
+    def test_only_live_issue_markers_suppress_drafts(self):
+        self.issues = [{
+            "title": "Access the archive",
+            "body": (
+                "This example shows the issue metadata format.\n\n"
+                "````markdown\n"
+                "<!-- tool-fit-gap: offline-preview -->\n"
+                "```\n"
+                "<!-- tool-fit-gap: project-index -->\n"
+                "````\n\n"
+                "<!-- tool-fit-gap: archive-reader -->\n"
+            ),
+        }]
+
+        path, report = self.read_report()
+
+        expected = ["batch-image-export", "offline-preview", "project-index"]
+        self.assertCountEqual([draft["key"] for draft in report["draft_issues"]], expected)
+        self.assertCountEqual([file.stem for file in (path / "drafts").iterdir()], expected)
+
     def test_unicode_line_separators_in_open_issues_do_not_break_deduplication(self):
         self.issues = [
             {"title": "Tool gap: batch\u0085image export", "body": None},
@@ -266,10 +286,17 @@ class TestToolFitHarness(unittest.TestCase):
         cases = {
             "truncated JSON": valid[:-1],
             "missing task": json.dumps({"code": self.answers["code"], "images": self.answers["images"]}),
+            "extra task": json.dumps({**self.answers, "extra": answer("yes")}),
             "duplicate task": '{"code": {}, ' + valid[1:],
             "invalid status": json.dumps({**self.answers, "code": answer("maybe")}),
+            "non-array gaps": json.dumps({
+                **self.answers, "code": {**answer("no"), "missing_tools": {}},
+            }),
             "invalid capability key": json.dumps({
                 **self.answers, "code": answer("no", missing=[("../outside", "Missing capability.")]),
+            }),
+            "blank capability summary": json.dumps({
+                **self.answers, "code": answer("limp", time_savers=[("index", " \n ")]),
             }),
         }
         for name, content in cases.items():
@@ -280,6 +307,21 @@ class TestToolFitHarness(unittest.TestCase):
                 self.assertEqual(out, "")
                 self.assertIn("tool-fit:", err)
                 self.assertEqual(list(self.output.iterdir()), [])
+
+    def test_fenced_model_answer_preserves_summary_as_literal_text(self):
+        summary = "Review these examples:\n\n# heading\n[link](https://example.invalid)"
+        self.answers["code"] = answer("limp", time_savers=[("code-preview", summary)])
+        self.content = f"```json\n{json.dumps(self.answers, indent=2)}\n```"
+
+        path, report = self.read_report()
+
+        code = next(row for row in report["results"] if row["id"] == "code")
+        self.assertEqual(code["time_savers"], [{"key": "code-preview", "summary": summary}])
+        markdown = (path / "report.md").read_text(encoding="utf-8")
+        self.assertIn("\n      # heading\n      [link](https://example.invalid)\n", markdown)
+        draft = (path / "drafts" / "code-preview.md").read_text(encoding="utf-8")
+        self.assertIn("\n    code — Review these examples: # heading [link](https://example.invalid)\n",
+                      draft)
 
     def test_failed_subprocess_does_not_publish_reports_or_retry(self):
         for program, expected_calls in (("gh", ["gh"]), ("venice", ["gh", "venice"])):
