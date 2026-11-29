@@ -1199,6 +1199,42 @@ class AudioPlayerBoundaryTests(unittest.TestCase):
                     errors.getvalue(), f"aplay exited 41; saved to {audio}\n"
                 )
 
+    @unittest.skipUnless(sys.platform == "linux", "Linux permits non-UTF-8 filenames")
+    def test_fallback_preserves_non_utf8_filename_and_exit_status_255(self):
+        filename = b"second take \xff.wav"
+        audio = self.audio.with_name(os.fsdecode(filename))
+        audio.write_bytes(WAV_BYTES)
+        player = self.bin / "aplay"
+        player.write_text(
+            _python_launcher(
+                "import json, os, sys\n"
+                "from pathlib import Path\n"
+                "argv = sys.argv[1:]\n"
+                "wav = Path(argv[-1]).read_bytes()\n"
+                f"Path({str(self.record)!r}).write_text(json.dumps({{"
+                "'argv': [os.fsencode(arg).hex() for arg in argv], "
+                "'wav': wav.hex()}))\n"
+                "raise SystemExit(255)\n"
+            ),
+            encoding="utf-8",
+        )
+        player.chmod(0o755)
+
+        with contextlib.redirect_stderr(io.StringIO()) as errors:
+            self.assertIs(audio_player.play(audio), False)
+
+        self.assertEqual(errors.getvalue(), f"aplay exited 255; saved to {audio}\n")
+        self.assertEqual(
+            self.recorded_call(),
+            {
+                "argv": [
+                    b"-q".hex(),
+                    os.path.join(os.fsencode(audio.parent), filename).hex(),
+                ],
+                "wav": WAV_BYTES.hex(),
+            },
+        )
+
     def test_player_reports_missing_audio_and_plays_after_file_is_restored(self):
         self.install_player("aplay")  # Only the fallback writes the invocation record.
         player = self.bin / "paplay"
