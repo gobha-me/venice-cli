@@ -284,6 +284,21 @@ class TestToolFitBudget(unittest.TestCase):
         self.assertIn("catalog pricing", error)
         self.client.post_json.assert_not_called()
 
+    def test_invalid_advertised_cache_rate_blocks_before_completion(self):
+        pricing = self.spec["pricing"]
+        for field, invalid_rate in (
+            ("cache_input", None),
+            ("cache_write", {"usd": "unknown"}),
+            ("cache_write_1h", {"usd": -2}),
+        ):
+            with self.subTest(field=field), mock.patch.dict(pricing, {field: invalid_rate}):
+                status, output, error = self.invoke("--max-spend", "1", "--max-tokens", "4096")
+
+                self.client.post_json.assert_not_called()
+                self.assertNotEqual(status, 0)
+                self.assertEqual(output, "")
+                self.assertIn(field, error)
+
     def test_reported_prompt_size_selects_rates_for_the_entire_completion(self):
         self.spec["pricing"]["extended"] = {
             "context_token_threshold": 20_000,

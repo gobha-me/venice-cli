@@ -338,6 +338,24 @@ class TestToolFitHarness(unittest.TestCase):
         self.assertCountEqual([file.name for file in (path / "drafts").iterdir()],
                               ["offline-preview.md", "project-index.md"])
 
+    def test_issue_template_comment_does_not_suppress_new_gap(self):
+        self.issues = [{
+            "title": "Design archive discussion",
+            "body": (
+                "<!-- Issue template example. Copy this marker only when the issue covers the gap.\n"
+                "<!-- tool-fit-gap: archive-reader -->\n\n"
+                "This issue discusses where design files are stored.\n\n"
+                "<!-- tool-fit-gap: project-index -->\n"
+            ),
+        }]
+
+        path, report = self.read_report()
+
+        self.assertCountEqual([draft["key"] for draft in report["draft_issues"]],
+                              ["archive-reader", "batch-image-export", "offline-preview"])
+        self.assertTrue((path / "drafts" / "archive-reader.md").is_file())
+        self.assertFalse((path / "drafts" / "project-index.md").exists())
+
     def test_default_seed_tasks_cover_code_assets_mcp_and_search(self):
         tasks = tool_fit.load_tasks(tool_fit.HERE / "tasks.yaml")
         self.answers = {task["id"]: answer("yes") for task in tasks}
@@ -387,6 +405,23 @@ class TestToolFitHarness(unittest.TestCase):
                 self.assertIn(error, err)
                 self.assertEqual(self.commands, [])
                 self.assertFalse(self.output.exists())
+
+    def test_duplicate_fields_in_task_stop_before_subprocesses(self):
+        self.tasks.write_text(
+            '[{"id": "original", "id": "replacement", "description": "Find the guide.", '
+            '"success_hint": "Locate the authoritative source."}]',
+            encoding="utf-8",
+        )
+        self.answers = {"replacement": answer("yes")}
+
+        status, out, err = self.run_harness()
+
+        programs = [Path(command[0]).name for command, _ in self.commands]
+        self.assertEqual(programs, [], "an ambiguous task must fail before either subprocess")
+        self.assertEqual(status, 1, err)
+        self.assertEqual(out, "")
+        self.assertIn("tool-fit:", err)
+        self.assertFalse(self.output.exists())
 
     def test_invalid_budget_is_rejected_before_subprocesses(self):
         for options in (("--max-spend", "0"), ("--max-spend", "nan"),
