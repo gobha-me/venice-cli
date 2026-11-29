@@ -440,6 +440,33 @@ class AudioPlayerBoundaryTests(unittest.TestCase):
         self.assertFalse(unexpected_call.exists())
         self.assertEqual(self.audio.read_bytes(), saved_audio)
 
+    def test_failed_player_is_only_retried_by_a_new_play_call(self):
+        self.install_player("ffplay")
+        attempts = self.root / "play attempts"
+        quoted_attempts = shlex.quote(str(attempts))
+        player = self.bin / "aplay"
+        player.write_text(
+            "#!/bin/sh\n"
+            f"if [ -e {quoted_attempts} ]; then status=0; else status=34; fi\n"
+            f"printf '%s\\n' \"$@\" >> {quoted_attempts}\n"
+            'exit "$status"\n',
+            encoding="utf-8",
+        )
+        player.chmod(0o755)
+        expected_call = f"-q\n{self.audio}\n"
+
+        with contextlib.redirect_stderr(io.StringIO()) as errors:
+            self.assertIs(audio_player.play(self.audio), False)
+        self.assertEqual(errors.getvalue(), f"aplay exited 34; saved to {self.audio}\n")
+        self.assertEqual(attempts.read_text(encoding="utf-8"), expected_call)
+        self.assertFalse(self.record.exists())
+
+        with contextlib.redirect_stderr(io.StringIO()) as errors:
+            self.assertIs(audio_player.play(self.audio), True)
+        self.assertEqual(errors.getvalue(), "")
+        self.assertEqual(attempts.read_text(encoding="utf-8"), expected_call * 2)
+        self.assertFalse(self.record.exists())
+
     def test_tts_explicit_play_failure_still_reports_saved_audio_and_exits_zero(self):
         self.install_player("aplay", status=42)
         output = self.root / "generated speech.wav"
@@ -605,6 +632,75 @@ class AudioPlayerBoundaryTests(unittest.TestCase):
                             self.recorded_call(),
                             {"player": "aplay", "argv": ["-q", str(output)]},
                         )
+
+    def test_tts_with_piped_stdout_plays_saved_audio_only_when_requested(self):
+        played = self.root / "audio read by player.wav"
+        player = self.bin / "aplay"
+        player.write_text(
+            _python_launcher(
+                "from pathlib import Path\n"
+                "import sys\n"
+                f"Path({str(played)!r}).write_bytes(Path(sys.argv[-1]).read_bytes())\n"
+                "raise SystemExit(34)\n"
+            ),
+            encoding="utf-8",
+        )
+        player.chmod(0o755)
+        master, terminal = os.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, terminal)
+        with FakeVenice() as api:
+            api.set_models(
+                "tts",
+                [
+                    {
+                        "id": "tts-kokoro",
+                        "type": "tts",
+                        "model_spec": {
+                            "supported_formats": ["wav"],
+                            "default_format": "wav",
+                        },
+                    }
+                ],
+            )
+            for mode, playback_flags in (("default", ()), ("explicit", ("--play",))):
+                with self.subTest(mode=mode):
+                    output = self.root / f"piped speech {mode}.wav"
+                    result = subprocess.run(
+                        [
+                            sys.executable,
+                            "-m",
+                            "venice",
+                            "tts",
+                            "Example text",
+                            "--yes",
+                            "--no-balance",
+                            "--output",
+                            str(output),
+                            *playback_flags,
+                        ],
+                        cwd=self.root,
+                        env=build_env(self.root, base_url=api.base_url),
+                        stdin=terminal,
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                        timeout=10,
+                    )
+
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout, f"{output.resolve()}\n")
+                    self.assertEqual(output.read_bytes(), WAV_BYTES)
+                    expected_errors = [
+                        f"wrote {len(WAV_BYTES)} bytes to {output.resolve()}"
+                    ]
+                    played_audio = played.read_bytes() if played.exists() else None
+                    if playback_flags:
+                        self.assertEqual(played_audio, WAV_BYTES)
+                        expected_errors.append(f"aplay exited 34; saved to {output}")
+                    else:
+                        self.assertIsNone(played_audio)
+                    self.assertEqual(result.stderr.splitlines()[1:], expected_errors)
 
     def test_signaled_fallback_reports_its_name_and_returns_false(self):
         self.install_player("ffplay")
