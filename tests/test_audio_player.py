@@ -65,6 +65,28 @@ class AudioPlayerBoundaryTests(unittest.TestCase):
     def recorded_call(self):
         return json.loads(self.record.read_text(encoding="utf-8"))
 
+    def play_from_temp_directory(self, audio):
+        probe = (
+            "import sys\n"
+            "from pathlib import Path\n"
+            "from venice import audio_player\n"
+            "print(repr(audio_player.play(Path(sys.argv[1]))))\n"
+        )
+        import_root = Path(audio_player.__file__).resolve().parents[1]
+        return subprocess.run(
+            [sys.executable, "-c", probe, str(audio)],
+            cwd=self.root,
+            env={
+                **os.environ,
+                "PATH": str(self.bin.relative_to(self.root)),
+                "PYTHONPATH": str(import_root),
+            },
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=10,
+        )
+
     def test_empty_path_has_no_player_and_play_returns_false(self):
         self.assertIsNone(audio_player.find_player())
         self.assertIs(audio_player.has_player(), False)
@@ -405,6 +427,25 @@ class AudioPlayerBoundaryTests(unittest.TestCase):
         self.assertFalse(self.record.exists())
         self.assertEqual(self.audio.read_bytes(), saved_audio)
 
+    def test_missing_interpreter_reports_launch_failure_and_preserves_audio(self):
+        self.install_player("aplay")
+        player = self.bin / "paplay"
+        # The executable exists on PATH. Its interpreter is absent from the probe's cwd.
+        player.write_text("#!./missing-player-interpreter\n", encoding="utf-8")
+        player.chmod(0o755)
+        saved_audio = self.audio.read_bytes()
+
+        result = self.play_from_temp_directory(self.audio)
+
+        launch_error = OSError(errno.ENOENT, os.strerror(errno.ENOENT), "paplay")
+        self.assertEqual(result.stdout, "False\n")
+        self.assertEqual(
+            result.stderr,
+            f"playback aborted ({launch_error}); file is at {self.audio}\n",
+        )
+        self.assertFalse(self.record.exists())
+        self.assertEqual(self.audio.read_bytes(), saved_audio)
+
     def test_broken_player_symlink_is_unavailable(self):
         (self.bin / "paplay").symlink_to(self.bin / "missing-target")
         self.assertIsNone(audio_player.find_player())
@@ -434,6 +475,33 @@ class AudioPlayerBoundaryTests(unittest.TestCase):
             self.recorded_call(),
             {"player": "paplay", "argv": [str(self.audio)]},
         )
+
+    def test_player_opens_spaced_relative_audio_using_the_callers_directory(self):
+        # Only the lower-priority player writes the invocation record.
+        self.install_player("ffplay")
+        audio = Path("saved audio") / self.audio.name
+        (self.root / audio.parent).mkdir()
+        self.audio.rename(self.root / audio)
+        saved_audio = (self.root / audio).read_bytes()
+        played = self.root / "played audio"
+        player = self.bin / "aplay"
+        player.write_text(
+            _python_launcher(
+                "import sys\n"
+                "from pathlib import Path\n"
+                "_, audio = sys.argv[1:]\n"
+                f"Path({str(played)!r}).write_bytes(Path(audio).read_bytes())\n"
+            ),
+            encoding="utf-8",
+        )
+        player.chmod(0o755)
+
+        result = self.play_from_temp_directory(audio)
+
+        self.assertEqual(result.stdout, "True\n")
+        self.assertEqual(result.stderr, "")
+        self.assertEqual(played.read_bytes(), saved_audio)
+        self.assertFalse(self.record.exists())
 
     def test_fallback_players_receive_exact_arguments_for_spaced_audio_path(self):
         for name, flags in (
