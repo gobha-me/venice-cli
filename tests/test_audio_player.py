@@ -492,6 +492,59 @@ class AudioPlayerBoundaryTests(unittest.TestCase):
             self.recorded_call(), {"player": "aplay", "argv": ["-q", str(output)]}
         )
 
+    def test_tts_explicit_play_without_executable_player_still_saves_audio(self):
+        with FakeVenice() as api:
+            api.set_models(
+                "tts",
+                [
+                    {
+                        "id": "tts-kokoro",
+                        "type": "tts",
+                        "model_spec": {
+                            "supported_formats": ["wav"],
+                            "default_format": "wav",
+                        },
+                    }
+                ],
+            )
+            for scenario in ("empty PATH directory", "non-executable paplay"):
+                with self.subTest(scenario=scenario):
+                    if scenario == "non-executable paplay":
+                        self.install_player("paplay", executable=False)
+                    output = self.root / f"{scenario} speech.wav"
+                    result = subprocess.run(
+                        [
+                            sys.executable,
+                            "-m",
+                            "venice",
+                            "tts",
+                            "Example text",
+                            "--yes",
+                            "--no-balance",
+                            "--play",
+                            "--output",
+                            str(output),
+                        ],
+                        cwd=self.root,
+                        env=build_env(self.root, base_url=api.base_url),
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                        timeout=10,
+                    )
+
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout, f"{output.resolve()}\n")
+                    self.assertEqual(
+                        result.stderr.splitlines(keepends=True)[-3:],
+                        [
+                            f"wrote {len(WAV_BYTES)} bytes to {output.resolve()}\n",
+                            f"no audio player found (tried {'/'.join(PLAYERS)})\n",
+                            f"saved to {output}; play manually with your preferred tool.\n",
+                        ],
+                    )
+                    self.assertEqual(output.read_bytes(), WAV_BYTES)
+
     def test_signaled_fallback_reports_its_name_and_returns_false(self):
         self.install_player("ffplay")
         player = self.bin / "aplay"
