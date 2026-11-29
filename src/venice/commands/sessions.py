@@ -195,11 +195,11 @@ def _run_send(args) -> int:
     else:
         try:
             path = _session._resolve_zone_path(target)  # validates id (no traversal)
+            if not path.is_file():
+                raise _session.SessionError(f"no session named {target!r}")
+            _session._read_envelope(path, target)
         except _session.SessionError as e:
             print(f"sessions: {e}", file=sys.stderr)
-            return 1
-        if not path.is_file():
-            print(f"sessions: no session named {target!r}", file=sys.stderr)
             return 1
         sid = target
 
