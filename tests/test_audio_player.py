@@ -138,6 +138,58 @@ class AudioPlayerBoundaryTests(unittest.TestCase):
             {"player": "paplay", "argv": [str(self.audio)]},
         )
 
+    def test_first_executable_with_same_name_on_path_controls_playback(self):
+        self.install_player("paplay", status=23)
+        later = self.root / "more player tools"
+        later.mkdir()
+        later_record = self.root / "later invocation"
+        later_player = later / "paplay"
+        later_player.write_text(
+            f"#!/bin/sh\nprintf '%s\\n' \"$@\" > {shlex.quote(str(later_record))}\n",
+            encoding="utf-8",
+        )
+        later_player.chmod(0o755)
+        path_entries = [str(self.bin), str(later)]
+
+        errors = io.StringIO()
+        with (
+            patch.dict(os.environ, {"PATH": os.pathsep.join(path_entries)}),
+            contextlib.redirect_stderr(errors),
+        ):
+            self.assertIs(audio_player.play(self.audio), False)
+        self.assertEqual(
+            errors.getvalue(), f"paplay exited 23; saved to {self.audio}\n"
+        )
+        self.assertEqual(
+            self.recorded_call(), {"player": "paplay", "argv": [str(self.audio)]}
+        )
+        self.assertFalse(later_record.exists())
+
+        self.record.unlink()
+        with patch.dict(os.environ, {"PATH": os.pathsep.join(reversed(path_entries))}):
+            self.assertIs(audio_player.play(self.audio), True)
+        self.assertEqual(later_record.read_text(encoding="utf-8"), f"{self.audio}\n")
+        self.assertFalse(self.record.exists())
+
+    def test_removing_only_player_reports_no_player_and_preserves_audio(self):
+        player = self.install_player("aplay")
+        saved_audio = self.audio.read_bytes()
+        self.assertIs(audio_player.has_player(), True)
+        self.assertIs(audio_player.play(self.audio), True)
+
+        player.unlink()
+        self.assertIs(audio_player.has_player(), False)
+        errors = io.StringIO()
+        with contextlib.redirect_stderr(errors):
+            self.assertIs(audio_player.play(self.audio), False)
+
+        self.assertEqual(
+            errors.getvalue(),
+            "no audio player found (tried " + "/".join(PLAYERS) + ")\n"
+            f"saved to {self.audio}; play manually with your preferred tool.\n",
+        )
+        self.assertEqual(self.audio.read_bytes(), saved_audio)
+
     def test_only_non_executable_candidate_is_not_a_player(self):
         self.install_player("paplay", executable=False)
         self.assertIsNone(audio_player.find_player())
