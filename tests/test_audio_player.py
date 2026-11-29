@@ -8,6 +8,7 @@ import io
 import json
 import os
 import shlex
+import shutil
 import signal
 import socket
 import subprocess
@@ -407,6 +408,50 @@ class AudioPlayerBoundaryTests(unittest.TestCase):
         self.assertEqual(
             errors.getvalue(), f"aplay exited {exit_code}; saved to {self.audio}\n"
         )
+        self.assertEqual(
+            self.recorded_call(), {"player": "aplay", "argv": ["-q", str(self.audio)]}
+        )
+
+    def test_execute_only_regular_player_takes_precedence(self):
+        # A native executable can run without read permission. paplay passes
+        # the audio path directly, so the shell can use it as its test script.
+        player = self.bin / "paplay"
+        shutil.copyfile("/bin/sh", player)
+        player.chmod(0o100)
+        if os.access(player, os.R_OK):
+            self.skipTest("test process can bypass file read permissions")
+
+        self.audio.write_text("exit 54\n", encoding="utf-8")
+        self.install_player("aplay")  # Only aplay can write the invocation record.
+
+        selected, _ = audio_player.find_player()
+        self.assertEqual(selected, "paplay")
+        self.assertIs(audio_player.has_player(), True)
+        with contextlib.redirect_stderr(io.StringIO()) as errors:
+            self.assertIs(audio_player.play(self.audio), False)
+
+        self.assertEqual(
+            errors.getvalue(), f"paplay exited 54; saved to {self.audio}\n"
+        )
+        self.assertFalse(self.record.exists())
+
+    def test_overlong_path_component_does_not_hide_fallback_player(self):
+        name_limit = os.pathconf(self.root, "PC_NAME_MAX")
+        if name_limit <= 0:
+            self.skipTest("temporary filesystem has no finite name limit")
+        unusable = self.root / ("x" * (name_limit + 1))
+        self.install_player("aplay", status=55)
+
+        search_path = os.pathsep.join((str(unusable), str(self.bin)))
+        with (
+            patch.dict(os.environ, {"PATH": search_path}),
+            contextlib.redirect_stderr(io.StringIO()) as errors,
+        ):
+            selected, _ = audio_player.find_player()
+            self.assertEqual(selected, "aplay")
+            self.assertIs(audio_player.play(self.audio), False)
+
+        self.assertEqual(errors.getvalue(), f"aplay exited 55; saved to {self.audio}\n")
         self.assertEqual(
             self.recorded_call(), {"player": "aplay", "argv": ["-q", str(self.audio)]}
         )
