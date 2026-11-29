@@ -54,8 +54,10 @@ import posixpath
 import re
 import threading
 import time
+from types import SimpleNamespace
 from typing import Dict, List, Optional, Tuple
 
+from .. import userconfig
 from . import _agent, _code, _exec, _models, _openai
 from ._exec import (  # shared exec rails (#33): one gate for every git shell-out
     DEFAULT_EXEC_TIMEOUT,
@@ -913,3 +915,20 @@ def review_tool(oai, model: str, root: str, client, base_kwargs, *,
         _REVIEW_SCHEMA, invoke, paid=False,
         category="agent", tags=("read", "review"),
     )
+
+
+def tool_fit_review_tool(
+    root: str, client, models, author_model: str, doc,
+) -> Optional[_agent.Tool]:
+    """Build the configured coding review tool for schema inspection."""
+    args = SimpleNamespace(review=None, review_model=None)
+    userconfig.apply_defaults(args, "code", doc)
+    if not args.review:
+        return None
+    model, decorrelated = resolve_reviewer_model(models, args.review_model, author_model)
+    if not any(isinstance(row, dict) and row.get("id") == model for row in models or ()):
+        return None
+    if _agent.supports_function_calling(models, model) is False:
+        return None
+    return review_tool(None, model, root, client, {}, include_search=True,
+                       decorrelated=decorrelated, models=models)

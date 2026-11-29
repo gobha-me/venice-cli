@@ -34,6 +34,7 @@ from . import (
     _openai,
     _persona,
     _repl,
+    _review,
     _session,
     _shared,
 )
@@ -488,7 +489,8 @@ def _run(args) -> int:
     userconfig.apply_literals(args, compact_loss_policy="aggressive")
     if getattr(args, "tool_fit", False):
         message = _resolve_message(args)
-        if not message or session is not None or _agent.wants_interactive(args, message):
+        if (not message or not message.strip() or session is not None
+                or _agent.wants_interactive(args, message)):
             print("chat: --tool-fit requires a one-shot message", file=sys.stderr)
             return 2
         return _run_tool_fit(args, message)
@@ -612,7 +614,7 @@ def _tools_for(args, client, models, model):
             client,
             max_spend=args.max_spend,
             output_dir=str(args.output) if args.output else None,
-            only=set(args.tool) if args.tool else None,
+            only=set(args.tool) if args.tool and not tool_fit else None,
             config=doc,  # #58: honor defaults.<cmd>.* in tools
             shell=shell_on,
             shell_root=os.getcwd(),
@@ -720,6 +722,31 @@ def _tool_fit_quote(models, model, max_tokens) -> Optional[Decimal]:
             + max_tokens * Decimal(str(output_rate))) / 1_000_000
 
 
+def _tool_fit_tools(args, chat_tools, client, models, model):
+    """Assemble the available probe schemas before applying an explicit subset."""
+    tools = {tool.name: tool for tool in chat_tools}
+    root = os.getcwd()
+    doc = userconfig.load_config()
+    for tool in _code.code_tools(root, client, assets=True, config=doc):
+        tools.setdefault(tool.name, tool)
+    if _agent.resolve_web_search_model(models, None, model) is not None:
+        search = _code.web_search_tool(None, model, models=models)
+        tools.setdefault(search.name, search)
+    review = _review.tool_fit_review_tool(root, client, models, model, doc)
+    if review is not None:
+        tools.setdefault(review.name, review)
+    if args.tool:
+        requested = set(args.tool)
+        unavailable = requested.difference(tools)
+        if unavailable:
+            names = ", ".join(sorted(unavailable))
+            available = ", ".join(sorted(tools))
+            raise ValueError(f"tool-fit requested tool(s) unavailable: {names}; "
+                             f"available: {available}")
+        tools = {name: tool for name, tool in tools.items() if name in requested}
+    return tools
+
+
 def _run_tool_fit(args, message: str) -> int:
     if args.max_spend is None or args.max_tokens is None or args.max_tokens <= 0:
         print("chat: --tool-fit needs --max-spend and a positive --max-tokens", file=sys.stderr)
@@ -735,21 +762,22 @@ def _run_tool_fit(args, message: str) -> int:
             print("chat: tool-fit needs catalog pricing and context size to verify spend",
                   file=sys.stderr)
             return 1
-        if quote > Decimal(str(args.max_spend)):
-            print(f"chat: tool-fit cost bound ${quote:.6g} exceeds "
-                  f"--max-spend ${args.max_spend:.6g}", file=sys.stderr)
+        cap, cap_flag = args.max_spend, "--max-spend"
+        session_cap = args.session_max_spend
+        if session_cap is not None and 0 < session_cap < cap:
+            cap, cap_flag = session_cap, "--session-max-spend"
+        if quote > Decimal(str(cap)):
+            print(f"chat: tool-fit cost bound ${quote} exceeds {cap_flag} ${cap}",
+                  file=sys.stderr)
             return 1
 
         with _tools_session(args, client, models, model) as (chat_tools, rc):
             if chat_tools is None:
                 return rc or 2
-            tools = {tool.name: tool for tool in chat_tools}
-            if not args.tool:
-                for tool in _code.code_tools(os.getcwd(), client, assets=True):
-                    tools.setdefault(tool.name, tool)
-                if _agent.resolve_web_search_model(models, None, model) is not None:
-                    search = _code.web_search_tool(None, model, models=models)
-                    tools.setdefault(search.name, search)
+            tools = _tool_fit_tools(args, chat_tools, client, models, model)
+            if not tools:
+                print("chat: tool-fit has no available tool schemas", file=sys.stderr)
+                return 2
             # The lean client sends exactly one completion without SDK retries. This
             # path never dispatches calls, even if the server ignores tool_choice.
             payload = {
@@ -765,9 +793,8 @@ def _run_tool_fit(args, message: str) -> int:
                     "strip_thinking_response": True,
                 },
             }
-            if tools:
-                payload["tools"] = _agent.to_openai_tools(list(tools.values()))
-                payload["tool_choice"] = "none"
+            payload["tools"] = _agent.to_openai_tools(list(tools.values()))
+            payload["tool_choice"] = "none"
             response = client.post_json("/chat/completions", payload)
     except (auth.AuthError, ValueError) as exc:
         print(f"chat: {exc}", file=sys.stderr)

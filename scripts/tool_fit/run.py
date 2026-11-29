@@ -71,7 +71,8 @@ def open_issues() -> list[dict]:
         "gh", "api", "--paginate", f"repos/{REPO}/issues?state=open&per_page=100", "--jq",
         '.[] | select(has("pull_request") | not) | {title, body}',
     ], check=True, stdout=subprocess.PIPE, encoding="utf-8")
-    return [json.loads(line) for line in result.stdout.splitlines() if line]
+    # jq separates records with LF. Unicode line separators can occur inside JSON strings.
+    return [json.loads(line) for line in result.stdout.split("\n") if line]
 
 
 def probe(args, tasks: list[dict]) -> dict:
