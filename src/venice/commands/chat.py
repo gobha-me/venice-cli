@@ -821,14 +821,28 @@ def _tool_fit_coding_tools(code_args, client, models, doc):
     return coding_tools
 
 
+def _tool_fit_native_search():
+    def invoke(arguments, *, confirm=False):
+        raise RuntimeError("native chat search is a reference schema for tool-fit")
+
+    return _agent.Tool(
+        _agent.WEB_SEARCH_TOOL_NAME,
+        "Search the web for documentation or answers. See the per-command inventory "
+        "for search and citation settings.",
+        _agent._obj({"query": _agent._p("string", "A question or search phrase.")},
+                    required=["query"]),
+        invoke,
+    )
+
+
 def _tool_fit_tools(args, chat_tools, client, models, model):
-    """Return the probe schemas and their membership in each command."""
+    """Return the probe schemas and the inventory for each command."""
     chat_tools = {tool.name: tool for tool in chat_tools}
+    search_name = _agent.WEB_SEARCH_TOOL_NAME
     if (args.web_search in ("on", "auto")
             and _agent.supports_web_search(models, model) is not False):
         # Represent chat's native search as a schema. The probe keeps it off on the wire.
-        search = _code.web_search_tool(None, model, models=models, mode=args.web_search)
-        chat_tools.setdefault(search.name, search)
+        chat_tools[search_name] = _tool_fit_native_search()
     doc = userconfig.load_config()
     code_args = SimpleNamespace(
         model=None, root=None, assets=None, planner=None, scout=None, spawn=None,
@@ -859,11 +873,25 @@ def _tool_fit_tools(args, chat_tools, client, models, model):
             raise ValueError(f"tool-fit requested tool(s) unavailable: {names}; "
                              f"available: {available}")
         tools = {name: tool for name, tool in tools.items() if name in requested}
+    chat_command, code_command = "venice chat --tools", "venice code"
     tools_by_command = {
-        "venice chat --tools": [name for name in chat_tools if name in tools],
-        "venice code": [name for name in coding_tools if name in tools],
+        chat_command: [name for name in chat_tools if name in tools],
+        code_command: [name for name in coding_tools if name in tools],
     }
-    return tools, tools_by_command
+    tool_notes_by_command = {}
+    if search_name in tools_by_command[chat_command]:
+        citations = ("`--web-citations` is enabled and requests source URLs."
+                     if args.web_citations else
+                     "Citations are off. Enable `--web-citations` to request source URLs.")
+        tool_notes_by_command[chat_command] = (
+            f"`{search_name}` represents native chat search with "
+            f"`--web-search {args.web_search}`. {citations}"
+        )
+    if search_name in tools_by_command[code_command]:
+        tool_notes_by_command[code_command] = (
+            f"`{search_name}` requests citations and includes any returned source URLs."
+        )
+    return tools, tools_by_command, tool_notes_by_command
 
 
 def _run_tool_fit(args, message: str) -> int:
@@ -903,7 +931,9 @@ def _run_tool_fit(args, message: str) -> int:
         with _tools_session(args, client, models, model) as (chat_tools, rc):
             if chat_tools is None:
                 return rc or 2
-            tools, tools_by_command = _tool_fit_tools(args, chat_tools, client, models, model)
+            tools, tools_by_command, tool_notes_by_command = _tool_fit_tools(
+                args, chat_tools, client, models, model,
+            )
             if not tools:
                 print("chat: tool-fit has no available tool schemas", file=sys.stderr)
                 return 2
@@ -913,12 +943,8 @@ def _run_tool_fit(args, message: str) -> int:
                 "switch or manual handoff as a workaround. Assess the tasks without calling "
                 f"tools.\n{json.dumps(tools_by_command)}"
             )
-            if (args.web_search in ("on", "auto")
-                    and _agent.WEB_SEARCH_TOOL_NAME in tools_by_command["venice chat --tools"]):
-                inventory += (
-                    "\nFor venice chat, venice_web_search represents its native "
-                    f"--web-search {args.web_search} request feature."
-                )
+            for command, note in tool_notes_by_command.items():
+                inventory += f"\nFor `{command}`, {note}"
             # The lean client sends exactly one completion without SDK retries. This
             # path never dispatches calls, even if the server ignores tool_choice.
             payload = {
@@ -975,6 +1001,7 @@ def _run_tool_fit(args, message: str) -> int:
             usage_report = ledger.to_dict()
         print(json.dumps({"final": content, "model": model, "tools": list(tools),
                           "tools_by_command": tools_by_command,
+                          "tool_notes_by_command": tool_notes_by_command,
                           "cost_upper_bound_usd": cost_bound,
                           "effective_max_spend_usd": cap, "usage": usage_report},
                          allow_nan=False))
