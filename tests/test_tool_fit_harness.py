@@ -66,7 +66,7 @@ class TestToolFitHarness(unittest.TestCase):
         if program == self.failure:
             raise subprocess.CalledProcessError(17, command)
         if program == "gh" and command[1] == "api":
-            body = "\n".join(json.dumps(issue) for issue in self.issues)
+            body = "".join(json.dumps(issue, ensure_ascii=False) + "\n" for issue in self.issues)
         elif program == "venice" and command[1] == "chat":
             body = json.dumps({
                 "final": self.content if self.content is not None else json.dumps(self.answers),
@@ -160,6 +160,20 @@ class TestToolFitHarness(unittest.TestCase):
         self.assertNotIn("batch-image-export", [draft["key"] for draft in report["draft_issues"]])
         self.assertFalse((path / "drafts" / "batch-image-export.md").exists())
 
+    def test_unicode_line_separators_in_open_issues_do_not_break_deduplication(self):
+        self.issues = [
+            {"title": "Tool gap: batch\u0085image export", "body": None},
+            {"title": "Access the archive",
+             "body": "Legacy archive.\u2028<!-- tool-fit-gap: archive-reader -->"},
+        ]
+
+        path, report = self.read_report()
+
+        self.assertCountEqual([draft["key"] for draft in report["draft_issues"]],
+                              ["offline-preview", "project-index"])
+        self.assertCountEqual([file.name for file in (path / "drafts").iterdir()],
+                              ["offline-preview.md", "project-index.md"])
+
     def test_default_seed_tasks_cover_code_assets_mcp_and_search(self):
         tasks = tool_fit.load_tasks(tool_fit.HERE / "tasks.yaml")
         self.answers = {task["id"]: answer("yes") for task in tasks}
@@ -232,3 +246,24 @@ class TestToolFitHarness(unittest.TestCase):
                 self.assertEqual([Path(command[0]).name for command, _ in self.commands],
                                  expected_calls)
                 self.assertEqual(list(self.output.iterdir()), [])
+
+    def test_failed_draft_write_preserves_previously_published_report(self):
+        path, _ = self.read_report()
+        previous_files = {file: file.read_bytes() for file in path.rglob("*") if file.is_file()}
+        self.answers["code"] = answer("limp")
+        write_text = Path.write_text
+
+        def fail_draft_write(file, *args, **kwargs):
+            if file.name == "project-index.md":
+                raise OSError("draft write failed")
+            return write_text(file, *args, **kwargs)
+
+        with mock.patch.object(Path, "write_text", new=fail_draft_write):
+            status, out, err = self.run_harness()
+
+        self.assertEqual(status, 1)
+        self.assertEqual(out, "")
+        self.assertIn("draft write failed", err)
+        self.assertEqual(list(self.output.iterdir()), [path])
+        self.assertEqual({file: file.read_bytes() for file in path.rglob("*") if file.is_file()},
+                         previous_files)

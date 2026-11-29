@@ -27,8 +27,10 @@ class TestToolFitBudget(unittest.TestCase):
         self.client.post_json.return_value = {
             "choices": [{"message": {"content": "assessment"}, "finish_reason": "stop"}],
         }
+        self.config = {}
         self.build_client = self._patch(chat, "build_client_from_auth", self.client)
-        self._patch(chat.userconfig, "load_config", {})
+        self._patch(chat.userconfig, "load_config", self.config)
+        self._patch(chat._index, "discover_store", None)
 
     def _patch(self, target, name, result):
         patch = mock.patch.object(target, name, return_value=result)
@@ -71,6 +73,45 @@ class TestToolFitBudget(unittest.TestCase):
         self.assertEqual(output, "")
         self.assertIn("--max-spend", error)
         self.client.post_json.assert_not_called()
+
+    def test_lower_session_cap_blocks_before_completion_even_with_yes(self):
+        for config, options in (
+            ({}, ("--session-max-spend", "0.212991")),
+            ({"defaults": {"chat": {"session_max_spend": 0.212991}}}, ()),
+        ):
+            with self.subTest(source="flag" if options else "config"), \
+                    mock.patch.dict(self.config, config):
+                status, output, error = self.invoke(
+                    "--max-spend", "0.22", "--max-tokens", "4096", "--yes", *options,
+                )
+
+                self.client.post_json.assert_not_called()
+                self.assertNotEqual(status, 0)
+                self.assertEqual(output, "")
+                self.assertIn("--session-max-spend", error)
+
+    def test_exact_session_cap_overrides_lower_config_default_and_permits_completion(self):
+        self.config["defaults"] = {"chat": {"session_max_spend": 0.001}}
+
+        status, output, error = self.invoke(
+            "--max-spend", "0.22", "--max-tokens", "4096",
+            "--session-max-spend", "0.212992",
+        )
+
+        self.assertEqual(status, 0, error)
+        self.client.post_json.assert_called_once()
+        self.assertEqual(json.loads(output)["cost_upper_bound_usd"], 0.212992)
+
+    def test_higher_session_cap_does_not_override_run_cap(self):
+        status, output, error = self.invoke(
+            "--max-spend", "0.212991", "--max-tokens", "4096",
+            "--session-max-spend", "0.22",
+        )
+
+        self.client.post_json.assert_not_called()
+        self.assertNotEqual(status, 0)
+        self.assertEqual(output, "")
+        self.assertIn("--max-spend", error)
 
     def test_higher_cache_rates_are_included_in_bound(self):
         for rate in ("cache_input", "cache_write"):
