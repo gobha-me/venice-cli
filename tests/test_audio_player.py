@@ -324,6 +324,37 @@ class AudioPlayerBoundaryTests(unittest.TestCase):
             self.recorded_call(), {"player": "afplay", "argv": [str(self.audio)]}
         )
 
+    def test_player_lookup_uses_directory_search_permission(self):
+        unsearchable = self.root / "read only tools"
+        unsearchable.mkdir()
+        self.install_player("paplay").rename(unsearchable / "paplay")
+        exit_code = 128 + signal.SIGTERM
+        self.install_player("aplay", status=exit_code)
+
+        self.addCleanup(unsearchable.chmod, 0o700)
+        self.addCleanup(self.bin.chmod, 0o700)
+        unsearchable.chmod(0o400)
+        self.bin.chmod(0o100)
+        if os.access(unsearchable, os.X_OK) or os.access(self.bin, os.R_OK):
+            self.skipTest("test process can bypass directory permissions")
+
+        search_path = os.pathsep.join((str(unsearchable), str(self.bin)))
+        errors = io.StringIO()
+        with (
+            patch.dict(os.environ, {"PATH": search_path}),
+            contextlib.redirect_stderr(errors),
+        ):
+            selected, _ = audio_player.find_player()
+            self.assertEqual(selected, "aplay")
+            self.assertIs(audio_player.play(self.audio), False)
+
+        self.assertEqual(
+            errors.getvalue(), f"aplay exited {exit_code}; saved to {self.audio}\n"
+        )
+        self.assertEqual(
+            self.recorded_call(), {"player": "aplay", "argv": ["-q", str(self.audio)]}
+        )
+
     def test_first_executable_with_same_name_on_path_controls_playback(self):
         self.install_player("paplay", status=23)
         later = self.root / "more player tools"
