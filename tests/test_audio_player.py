@@ -206,6 +206,22 @@ class AudioPlayerBoundaryTests(unittest.TestCase):
         self.assertIs(audio_player.play(self.audio), True)
         self.assertEqual(self.recorded_call()["player"], "aplay")
 
+    def test_named_pipe_with_execute_bits_is_skipped_for_fallback(self):
+        pipe = self.bin / "paplay"
+        os.mkfifo(pipe)
+        pipe.chmod(0o755)
+        self.install_player("aplay", status=47)
+
+        with contextlib.redirect_stderr(io.StringIO()) as errors:
+            self.assertIs(audio_player.play(self.audio), False)
+
+        self.assertEqual(errors.getvalue(), f"aplay exited 47; saved to {self.audio}\n")
+        self.assertEqual(
+            self.recorded_call(), {"player": "aplay", "argv": ["-q", str(self.audio)]}
+        )
+        selected, _ = audio_player.find_player()
+        self.assertEqual(selected, "aplay")
+
     def test_executable_later_on_path_wins_over_lower_priority_player(self):
         later = self.root / "more player tools"
         later.mkdir()
@@ -359,6 +375,31 @@ class AudioPlayerBoundaryTests(unittest.TestCase):
         self.assertEqual(
             self.recorded_call(), {"player": "paplay", "argv": [str(self.audio)]}
         )
+
+    def test_later_missing_interpreter_does_not_hide_earlier_exec_format_error(self):
+        later = self.root / "more player tools"
+        later.mkdir()
+        invalid_format = self.bin / "aplay"
+        invalid_format.write_text("not an executable format\n", encoding="utf-8")
+        invalid_format.chmod(0o755)
+        missing_interpreter = later / "aplay"
+        missing_interpreter.write_text(
+            "#!./missing-player-interpreter\n", encoding="utf-8"
+        )
+        missing_interpreter.chmod(0o755)
+        self.install_player("ffplay")  # Only ffplay can write the invocation record.
+
+        result = self.play_from_temp_directory(
+            self.audio, search_path=os.pathsep.join((str(self.bin), str(later)))
+        )
+
+        launch_error = OSError(errno.ENOEXEC, os.strerror(errno.ENOEXEC), "aplay")
+        self.assertEqual(result.stdout, "False\n")
+        self.assertEqual(
+            result.stderr,
+            f"playback aborted ({launch_error}); file is at {self.audio}\n",
+        )
+        self.assertFalse(self.record.exists())
 
     def test_removing_only_player_reports_no_player_and_preserves_audio(self):
         player = self.install_player("aplay")
