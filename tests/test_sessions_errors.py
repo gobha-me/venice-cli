@@ -289,6 +289,63 @@ class SessionsErrorTests(unittest.TestCase):
         self.assertEqual(self._snapshot(), before)
         self.assertEqual(sorted(p.name for p in self.store.iterdir()), ["broken.json"])
 
+    def test_send_by_id_rejects_corrupt_json_without_creating_a_mailbox(self):
+        self._saved()
+        path = self.store / "broken.json"
+        path.write_bytes(b'{"messages":')
+        before = self._snapshot()
+        message = (
+            f"sessions: invalid session JSON in {path}: "
+            "Expecting value: line 1 column 13 (char 12)\n"
+        )
+
+        result = self._run("send", "broken", "hello")
+
+        with self.subTest(check="diagnostic"):
+            self.assertEqual(result, (1, "", message))
+        with self.subTest(check="store contents"):
+            self.assertEqual(self._snapshot(), before)
+
+    def test_invalid_message_envelope_is_reported_by_show_and_skipped_by_discovery(
+        self,
+    ):
+        self.store.mkdir()
+        path = self.store / "broken.json"
+        path.write_text(
+            json.dumps({"command": "code", "messages": [{"content": "no role"}]}),
+            encoding="utf-8",
+        )
+        before = self._snapshot()
+
+        for args, expected in (
+            (
+                ("show", "broken"),
+                (
+                    1,
+                    "",
+                    "sessions: transcript must be a JSON list of message objects\n",
+                ),
+            ),
+            (("ls", "--json"), (0, "[]\n", "")),
+            (("send", "latest", "hello"), (1, "", NO_CODE_SESSION)),
+        ):
+            with self.subTest(args=args):
+                self.assertEqual(
+                    (self._run(*args), self._snapshot()), (expected, before)
+                )
+
+    def test_send_latest_with_empty_stdin_preserves_queued_steers(self):
+        saved = self._saved()
+        mailbox = self.store / saved.id / "mailbox"
+        mailbox.mkdir(parents=True)
+        (mailbox / "20260101T000000.000000-abcdef.msg").write_bytes(b"keep this queued")
+        before = self._snapshot()
+
+        self.assertEqual(
+            (self._run("send", "latest", "-", stdin=" \t\n"), self._snapshot()),
+            ((2, "", "sessions: empty steering message\n"), before),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
