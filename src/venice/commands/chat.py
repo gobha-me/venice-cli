@@ -713,6 +713,16 @@ def _tool_fit_tier_quote(pricing, context, max_tokens, *, base_pricing=None) -> 
             + max_tokens * Decimal(str(output_rate))) / 1_000_000
 
 
+def _tool_fit_token_limit(value) -> Optional[int]:
+    """Read a catalog numeric limit as the greatest allowed whole token count."""
+    if type(value) not in (int, float) or value < 0:
+        return None
+    try:
+        return int(value)
+    except (OverflowError, ValueError):
+        return None
+
+
 def _tool_fit_quote(models, model, max_tokens) -> Optional[Decimal]:
     """Reserve the full input window plus the requested output at catalog rates."""
     for entry in models or ():
@@ -723,8 +733,8 @@ def _tool_fit_quote(models, model, max_tokens) -> Optional[Decimal]:
         return None
     if not isinstance(spec, dict):
         return None
-    context = spec.get("availableContextTokens")
-    if type(context) is not int or context <= 0:
+    context = _tool_fit_token_limit(spec.get("availableContextTokens"))
+    if not context:
         return None
     pricing = spec.get("pricing")
     if not isinstance(pricing, dict):
@@ -733,8 +743,10 @@ def _tool_fit_quote(models, model, max_tokens) -> Optional[Decimal]:
         return _tool_fit_tier_quote(pricing, context, max_tokens)
 
     extended = pricing["extended"]
-    threshold = extended.get("context_token_threshold") if isinstance(extended, dict) else None
-    if type(threshold) is not int or threshold <= 0:
+    if not isinstance(extended, dict):
+        return None
+    threshold = _tool_fit_token_limit(extended.get("context_token_threshold"))
+    if threshold is None:
         return None
     base_quote = _tool_fit_tier_quote(pricing, min(context, threshold), max_tokens)
     if base_quote is None or context <= threshold:
