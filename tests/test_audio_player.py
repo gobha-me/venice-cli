@@ -169,6 +169,27 @@ class AudioPlayerBoundaryTests(unittest.TestCase):
                 self.assertEqual(output.getvalue(), "")
                 self.assertEqual(self.recorded_call()["player"], "paplay")
 
+    def test_nonzero_fallback_exit_preserves_audio_and_runs_only_selected_player(self):
+        self.install_player("aplay", status=255)
+        unexpected_call = self.root / "unexpected ffplay invocation"
+        fallback = self.bin / "ffplay"
+        fallback.write_text(
+            f"#!/bin/sh\n: > {shlex.quote(str(unexpected_call))}\n",
+            encoding="utf-8",
+        )
+        fallback.chmod(0o755)
+        saved_audio = self.audio.read_bytes()
+        errors = io.StringIO()
+
+        with contextlib.redirect_stderr(errors):
+            self.assertIs(audio_player.play(self.audio), False)
+
+        self.assertEqual(
+            errors.getvalue(), f"aplay exited 255; saved to {self.audio}\n"
+        )
+        self.assertFalse(unexpected_call.exists())
+        self.assertEqual(self.audio.read_bytes(), saved_audio)
+
     def test_signaled_fallback_reports_its_name_and_returns_false(self):
         self.install_player("ffplay")
         player = self.bin / "aplay"
@@ -273,6 +294,22 @@ class AudioPlayerBoundaryTests(unittest.TestCase):
             self.recorded_call(),
             {"player": "paplay", "argv": [str(self.audio)]},
         )
+
+    def test_fallback_players_receive_exact_arguments_for_spaced_audio_path(self):
+        for name, flags in (
+            ("aplay", ["-q"]),
+            ("mpg123", ["-q"]),
+            ("play", ["-q"]),
+            ("afplay", []),
+        ):
+            player = self.install_player(name)
+            with self.subTest(player=name):
+                self.assertIs(audio_player.play(self.audio), True)
+                self.assertEqual(
+                    self.recorded_call(),
+                    {"player": name, "argv": [*flags, str(self.audio)]},
+                )
+            player.unlink()
 
     def test_ffplay_receives_noninteractive_flags_and_literal_audio_path(self):
         self.install_player("ffplay")
