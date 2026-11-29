@@ -184,6 +184,38 @@ class TestToolFitChat(unittest.TestCase):
                 for command, note in notes.items():
                     self.assertIn(f"For `{command}`, {note}", system_message.splitlines())
 
+    def test_code_search_can_use_separate_search_capable_model(self):
+        self.capabilities["supportsWebSearch"] = False
+        self.client.get_json.return_value["data"].append({
+            "id": "search-model",
+            "model_spec": {"capabilities": {"supportsWebSearch": True}},
+        })
+        self.config["defaults"]["code"] = {
+            "web_search": True,
+            "web_search_model": "search-model",
+        }
+
+        rc, out, err = self.run_probe(
+            "--model", "probe-model", "--web-search", "on", "--no-mcp",
+            "--tool", "venice_web_search",
+        )
+
+        self.assertEqual(rc, 0, err)
+        self.client.post_json.assert_called_once()
+        payload = self.client.post_json.call_args.args[1]
+        self.assertEqual(payload["model"], "probe-model")
+        self.assertEqual(payload["venice_parameters"]["enable_web_search"], "off")
+        schema, = payload["tools"]
+        self.assertEqual(schema["function"]["name"], "venice_web_search")
+        reply = json.loads(out)
+        self.assertEqual(reply["tools_by_command"], {
+            "venice chat --tools": [],
+            "venice code": ["venice_web_search"],
+        })
+        notes = reply["tool_notes_by_command"]
+        self.assertEqual(set(notes), {"venice code"})
+        self.assertIn("requests citations", notes["venice code"])
+
     def test_explicit_selection_spans_code_chat_and_mcp_schemas(self):
         selected = ["read_file", "venice_image", "docs_find"]
 

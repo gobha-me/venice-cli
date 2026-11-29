@@ -2,6 +2,7 @@
 import contextlib
 import io
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -407,6 +408,25 @@ class TestToolFitHarness(unittest.TestCase):
         self.assertEqual(self.commands, [])
         self.assertEqual(self.output.read_text(encoding="utf-8"), "existing file")
 
+    def test_unwritable_report_directory_stops_before_paid_probe(self):
+        self.output.mkdir()
+        mkdir = os.mkdir
+
+        def deny_report_directory_creation(path, *args, **kwargs):
+            if self.output in Path(path).parents:
+                raise PermissionError("report directory is unwritable")
+            return mkdir(path, *args, **kwargs)
+
+        with mock.patch.object(os, "mkdir", side_effect=deny_report_directory_creation):
+            status, out, err = self.run_harness()
+
+        self.assertEqual(status, 1, err)
+        self.assertEqual(out, "")
+        self.assertIn("report directory is unwritable", err)
+        self.assertEqual(list(self.output.iterdir()), [])
+        self.assertNotIn("venice", [Path(command[0]).name for command, _ in self.commands],
+                         "the harness must detect the unusable output directory before inference")
+
     def test_invalid_model_answers_do_not_publish_reports(self):
         valid = json.dumps(self.answers)
         cases = {
@@ -448,6 +468,15 @@ class TestToolFitHarness(unittest.TestCase):
         draft = (path / "drafts" / "code-preview.md").read_text(encoding="utf-8")
         self.assertIn("\n    code — Review these examples: # heading [link](https://example.invalid)\n",
                       draft)
+
+    def test_accepts_fenced_model_answer_with_crlf_line_endings(self):
+        assessment = json.dumps(self.answers, indent=2).replace("\n", "\r\n")
+        self.content = f"```json\r\n{assessment}\r\n```"
+
+        path, report = self.read_report()
+
+        self.assertEqual([row["can_do"] for row in report["results"]], ["no", "limp", "yes"])
+        self.assertTrue((path / "drafts" / "batch-image-export.md").is_file())
 
     def test_failed_subprocess_does_not_publish_reports_or_retry(self):
         for program, expected_calls in (("gh", ["gh"]), ("venice", ["gh", "venice"])):

@@ -308,6 +308,35 @@ class TestToolFitBudget(unittest.TestCase):
                 expected = (prompt_tokens * input_rate + 200 * output_rate) / 1_000_000
                 self.assertAlmostEqual(reply["usage"]["billed_total"], expected, places=9)
 
+    def test_extended_tier_inherits_one_hour_cache_write_price(self):
+        self.spec["pricing"]["cache_write_1h"] = {"usd": 11}
+        self.spec["pricing"]["extended"] = {
+            "context_token_threshold": 20_000,
+            "input": {"usd": 8},
+            "output": {"usd": 30},
+        }
+        self.client.post_json.return_value["usage"] = {
+            "prompt_tokens": 20_001,
+            "completion_tokens": 200,
+            "prompt_tokens_details": {"cache_creation_1h_input_tokens": 300},
+        }
+
+        # $0.40 covers the extended input rate, but omits the cache-write premium.
+        status, output, error = self.invoke("--max-spend", "0.40", "--max-tokens", "4096")
+
+        self.assertEqual(status, 1)
+        self.assertEqual(output, "")
+        self.assertIn("cost bound $0.483328 exceeds --max-spend", error)
+        self.client.post_json.assert_not_called()
+
+        status, output, error = self.invoke("--max-spend", "0.483328", "--max-tokens", "4096")
+
+        self.assertEqual(status, 0, error)
+        self.client.post_json.assert_called_once()
+        reply = json.loads(output)
+        self.assertEqual(reply["cost_upper_bound_usd"], 0.483328)
+        self.assertAlmostEqual(reply["usage"]["billed_total"], 0.166908, places=9)
+
     def test_unusable_catalog_data_blocks_before_completion(self):
         cases = (
             {"availableContextTokens": None},
