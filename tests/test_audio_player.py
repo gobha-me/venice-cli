@@ -545,6 +545,67 @@ class AudioPlayerBoundaryTests(unittest.TestCase):
                     )
                     self.assertEqual(output.read_bytes(), WAV_BYTES)
 
+    def test_tts_terminal_auto_play_requires_an_executable_player(self):
+        self.install_player("paplay", executable=False)
+        with FakeVenice() as api:
+            api.set_models(
+                "tts",
+                [
+                    {
+                        "id": "tts-kokoro",
+                        "type": "tts",
+                        "model_spec": {
+                            "supported_formats": ["wav"],
+                            "default_format": "wav",
+                        },
+                    }
+                ],
+            )
+            for has_fallback in (False, True):
+                with self.subTest(executable_aplay=has_fallback):
+                    if has_fallback:
+                        self.install_player("aplay", status=23)
+                    output = self.root / f"terminal speech {has_fallback}.wav"
+                    # Only stdout needs a terminal. Capture stderr separately.
+                    master, terminal = os.openpty()
+                    try:
+                        result = subprocess.run(
+                            [
+                                sys.executable,
+                                "-m",
+                                "venice",
+                                "tts",
+                                "Example text",
+                                "--yes",
+                                "--no-balance",
+                                "--output",
+                                str(output),
+                            ],
+                            cwd=self.root,
+                            env=build_env(self.root, base_url=api.base_url),
+                            stdin=subprocess.DEVNULL,
+                            stdout=terminal,
+                            stderr=subprocess.PIPE,
+                            text=True,
+                            check=False,
+                            timeout=10,
+                        )
+                    finally:
+                        os.close(terminal)
+                        os.close(master)
+
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    expected = [f"wrote {len(WAV_BYTES)} bytes to {output.resolve()}"]
+                    if has_fallback:
+                        expected.append(f"aplay exited 23; saved to {output}")
+                    self.assertEqual(result.stderr.splitlines()[1:], expected)
+                    self.assertEqual(output.read_bytes(), WAV_BYTES)
+                    if has_fallback:
+                        self.assertEqual(
+                            self.recorded_call(),
+                            {"player": "aplay", "argv": ["-q", str(output)]},
+                        )
+
     def test_signaled_fallback_reports_its_name_and_returns_false(self):
         self.install_player("ffplay")
         player = self.bin / "aplay"
@@ -774,6 +835,20 @@ class AudioPlayerBoundaryTests(unittest.TestCase):
         self.assertEqual(result.stderr, "")
         self.assertEqual(played.read_bytes(), saved_audio)
         self.assertFalse(self.record.exists())
+
+    def test_player_failure_reports_the_spaced_relative_path_verbatim(self):
+        self.install_player("aplay", status=26)
+        audio = Path("saved audio") / "speaker's take 2.wav"
+        (self.root / audio.parent).mkdir()
+        self.audio.rename(self.root / audio)
+
+        result = self.play_from_temp_directory(audio)
+
+        self.assertEqual(result.stdout, "False\n")
+        self.assertEqual(result.stderr, f"aplay exited 26; saved to {audio}\n")
+        self.assertEqual(
+            self.recorded_call(), {"player": "aplay", "argv": ["-q", str(audio)]}
+        )
 
     def test_player_reports_missing_audio_and_plays_after_file_is_restored(self):
         self.install_player("aplay")  # Only the fallback writes the invocation record.
