@@ -764,17 +764,23 @@ def _tool_fit_quote(models, model, max_tokens) -> Optional[Decimal]:
     return max(base_quote, extended_quote)
 
 
-def _tool_fit_tools(args, chat_tools, client, models, model):
-    """Assemble the available probe schemas before applying an explicit subset."""
-    tools = {tool.name: tool for tool in chat_tools}
-    root = os.getcwd()
-    doc = userconfig.load_config()
-    code_args = SimpleNamespace(
-        model=None, assets=None, planner=None, scout=None, spawn=None,
-        web_search=None, web_search_model=None, compact_loss_policy=None,
+def _tool_fit_coding_tools(code_args, client, models, model, doc):
+    code_model, rc = _models.resolve_model(
+        code_args.model or _models.default_model(models) or model,
+        models, label="chat tool-fit", noun="coding model",
     )
-    userconfig.apply_defaults(code_args, "code", doc)
-    userconfig.apply_literals(code_args, compact_loss_policy="evidence")
+    if rc is not None:
+        return []
+    ok, _ = _agent.check_function_calling(
+        models, code_model, label="chat tool-fit",
+        degraded_tail="omitting coding tools",
+        unverified_tail="including coding tools",
+        degrade=False,
+    )
+    if not ok:
+        return []
+
+    root = os.getcwd()
     coding_tools = _code.code_tools(
         root, client, assets=bool(code_args.assets), config=doc,
         memory=bool(code_args.planner),
@@ -782,7 +788,6 @@ def _tool_fit_tools(args, chat_tools, client, models, model):
 
     search = None
     if code_args.web_search:
-        code_model = code_args.model or _models.default_model(models) or model
         search_model = _agent.resolve_web_search_model(models, code_args.web_search_model, code_model)
         if (search_model and any(isinstance(row, dict) and row.get("id") == search_model
                                  for row in models)
@@ -790,20 +795,35 @@ def _tool_fit_tools(args, chat_tools, client, models, model):
             search = _code.web_search_tool(None, code_model, models=models, search_model=search_model)
     # These factories supply schemas only. The probe never invokes the tools.
     if code_args.planner or code_args.scout:
-        coding_tools.append(_code.scout_tool(None, model, root, client, {}, web_tool=search))
+        coding_tools.append(_code.scout_tool(None, code_model, root, client, {}, web_tool=search))
     if code_args.planner or code_args.spawn:
-        coding_tools.append(_code.spawn_tool(None, model, {}, coding_tools))
-    review = _review.tool_fit_review_tool(root, client, models, model, doc)
+        coding_tools.append(_code.spawn_tool(None, code_model, {}, coding_tools))
+    review = _review.tool_fit_review_tool(root, client, models, code_model, doc)
     if review is not None:
         coding_tools.append(review)
     if search is not None:
         coding_tools.append(search)
     if code_args.planner:
         coding_tools.append(_code.merge_tool([]))
+    return coding_tools
 
+
+def _tool_fit_tools(args, chat_tools, client, models, model):
+    """Assemble the available probe schemas before applying an explicit subset."""
+    tools = {tool.name: tool for tool in chat_tools}
+    doc = userconfig.load_config()
+    code_args = SimpleNamespace(
+        model=None, assets=None, planner=None, scout=None, spawn=None,
+        web_search=None, web_search_model=None, compact_loss_policy=None,
+    )
+    userconfig.apply_defaults(code_args, "code", doc)
+    userconfig.apply_literals(code_args, compact_loss_policy="evidence")
+    coding_tools = _tool_fit_coding_tools(code_args, client, models, model, doc)
     for tool in coding_tools:
         tools.setdefault(tool.name, tool)
-    if "evidence" in (args.compact_loss_policy, code_args.compact_loss_policy):
+    if args.compact_loss_policy == "evidence" or (
+        coding_tools and code_args.compact_loss_policy == "evidence"
+    ):
         archive = _context_archive.archive_tool(_context_archive.ContextArchive())
         tools.setdefault(archive.name, archive)
     if args.tool:
