@@ -729,11 +729,13 @@ def _tool_fit_tools(args, chat_tools, client, models, model):
     root = os.getcwd()
     doc = userconfig.load_config()
     code_args = SimpleNamespace(
-        planner=None, scout=None, spawn=None, web_search=None, web_search_model=None,
+        assets=None, planner=None, scout=None, spawn=None,
+        web_search=None, web_search_model=None,
     )
     userconfig.apply_defaults(code_args, "code", doc)
     coding_tools = _code.code_tools(
-        root, client, assets=True, config=doc, memory=bool(code_args.planner),
+        root, client, assets=code_args.assets is not False, config=doc,
+        memory=bool(code_args.planner),
     )
 
     search = None
