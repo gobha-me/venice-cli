@@ -137,6 +137,61 @@ class TestMemoryCLIBoundaries(unittest.TestCase):
                 self.assertEqual(self.invoke(*arguments), expected)
                 self.assertEqual(self.snapshot(), original)
 
+    def test_default_reads_report_both_malformed_stores(self):
+        project_path = self.project_store / "memory.json"
+        global_path = self.global_store / "memory.json"
+        project_path.write_bytes(b"[]")
+        global_path.write_bytes(b'{"venice_memory": 1}')
+        original = self.snapshot()
+        warnings = (
+            f"venice: ignoring malformed memory store {project_path}\n"
+            f"venice: ignoring malformed memory store {global_path}\n"
+        )
+        for arguments, code, diagnostic in (
+            (
+                ("ls",),
+                0,
+                (
+                    "no saved memory notes (project/global). The agent writes them with "
+                    "`venice chat --memory` / `venice code --memory`.\n"
+                ),
+            ),
+            (("show", "missing-note"), 1, "memory: no note named 'missing-note'\n"),
+        ):
+            with self.subTest(action=arguments[0]):
+                self.assertEqual(
+                    self.invoke(*arguments), (code, "", warnings + diagnostic)
+                )
+                self.assertEqual(self.snapshot(), original)
+
+    def test_invalid_utf8_is_reported_as_a_malformed_store(self):
+        self.write_note(self.project_store, "kept-note", "project body")
+        broken = self.global_store / "memory.json"
+        broken.write_bytes(b"\xff")
+        original = self.snapshot()
+        detail = (
+            "'utf-8' codec can't decode byte 0xff in position 0: invalid start byte"
+        )
+        warning = f"venice: ignoring malformed memory store {broken}: {detail}\n"
+        for arguments, code, diagnostic in (
+            (
+                ("ls",),
+                0,
+                warning + "no saved memory notes (global). The agent writes them with "
+                "`venice chat --memory` / `venice code --memory`.\n",
+            ),
+            (("show", "kept-note"), 1, warning + "memory: no note named 'kept-note'\n"),
+            (
+                ("rm", "kept-note"),
+                1,
+                f"memory: malformed memory store {broken}: {detail}\n",
+            ),
+        ):
+            with self.subTest(action=arguments[0]):
+                result = self.invoke(*arguments, "--scope", "global")
+                self.assertEqual(self.snapshot(), original)
+                self.assertEqual(result, (code, "", diagnostic))
+
     def test_tasks_does_not_use_global_tasks_when_project_store_is_missing(self):
         task = {"id": "1", "status": "pending", "text": "other project task"}
         (self.global_store / "tasks.json").write_text(
@@ -147,4 +202,18 @@ class TestMemoryCLIBoundaries(unittest.TestCase):
             self.invoke("tasks", "--status", "pending"),
             (0, "", "no tasks in this project.\n"),
         )
+        self.assertEqual(self.snapshot(), original)
+
+    def test_tasks_does_not_use_parent_tasks_for_a_nested_project(self):
+        task = {"id": "1", "status": "pending", "text": "parent project task"}
+        (self.project_store / "tasks.json").write_text(
+            json.dumps({"venice_tasks": 1, "tasks": [task]}), encoding="utf-8"
+        )
+        # First establish that the seeded task is visible from this directory.
+        self.assertEqual(
+            self.invoke("tasks"), (0, "1  [pending]  parent project task\n", "")
+        )
+        (self.workdir / ".venice").mkdir()
+        original = self.snapshot()
+        self.assertEqual(self.invoke("tasks"), (0, "", "no tasks in this project.\n"))
         self.assertEqual(self.snapshot(), original)
