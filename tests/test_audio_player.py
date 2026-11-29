@@ -456,6 +456,35 @@ class AudioPlayerBoundaryTests(unittest.TestCase):
             self.recorded_call(), {"player": "aplay", "argv": ["-q", str(self.audio)]}
         )
 
+    @unittest.skipUnless(
+        sys.platform.startswith("linux"), "requires Linux execve limits"
+    )
+    def test_oversized_path_reports_launch_failure_and_recovers(self):
+        self.install_player("aplay")
+        # Linux limits each environment string passed to execve to 32 pages.
+        oversized_entry = "x" * (32 * os.sysconf("SC_PAGE_SIZE"))
+        search_path = os.pathsep.join((str(self.bin), oversized_entry))
+        launch_error = OSError(errno.E2BIG, os.strerror(errno.E2BIG), "aplay")
+
+        with (
+            patch.dict(os.environ, {"PATH": search_path}),
+            contextlib.redirect_stderr(io.StringIO()) as errors,
+        ):
+            selected, _ = audio_player.find_player()
+            self.assertEqual(selected, "aplay")
+            self.assertIs(audio_player.play(self.audio), False)
+
+        self.assertEqual(
+            errors.getvalue(),
+            f"playback aborted ({launch_error}); file is at {self.audio}\n",
+        )
+        self.assertFalse(self.record.exists())
+
+        self.assertIs(audio_player.play(self.audio), True)
+        self.assertEqual(
+            self.recorded_call(), {"player": "aplay", "argv": ["-q", str(self.audio)]}
+        )
+
     def test_first_executable_with_same_name_on_path_controls_playback(self):
         self.install_player("paplay", status=23)
         later = self.root / "more player tools"
@@ -913,6 +942,58 @@ class AudioPlayerBoundaryTests(unittest.TestCase):
                             self.recorded_call(),
                             {"player": "aplay", "argv": ["-q", str(output)]},
                         )
+
+    def test_tts_terminal_auto_play_ignores_an_executable_named_pipe(self):
+        pipe = self.bin / "paplay"
+        os.mkfifo(pipe)
+        pipe.chmod(0o755)
+        output = self.root / "speech with spaces.wav"
+        master, terminal = os.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, terminal)
+
+        with FakeVenice() as api:
+            api.set_models(
+                "tts",
+                [
+                    {
+                        "id": "tts-kokoro",
+                        "type": "tts",
+                        "model_spec": {
+                            "supported_formats": ["wav"],
+                            "default_format": "wav",
+                        },
+                    }
+                ],
+            )
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "venice",
+                    "tts",
+                    "Example text",
+                    "--yes",
+                    "--no-balance",
+                    "--output",
+                    str(output),
+                ],
+                cwd=self.root,
+                env=build_env(self.root, base_url=api.base_url),
+                stdin=subprocess.DEVNULL,
+                stdout=terminal,
+                stderr=subprocess.PIPE,
+                text=True,
+                check=False,
+                timeout=10,
+            )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(output.read_bytes(), WAV_BYTES)
+        self.assertEqual(
+            result.stderr.splitlines()[1:],
+            [f"wrote {len(WAV_BYTES)} bytes to {output.resolve()}"],
+        )
 
     def test_tts_no_play_overrides_terminal_auto_play(self):
         self.install_player("paplay", executable=False)
