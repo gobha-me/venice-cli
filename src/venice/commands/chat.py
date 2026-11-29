@@ -610,12 +610,17 @@ def _tools_for(args, client, models, model):
             getattr(args, "browser_private_host", None) or [])
         browser_private_ranges = list(bpol["private_ranges"]) + list(
             getattr(args, "browser_private_range", None) or [])
+    only = set(args.tool) if args.tool else None
+    if tool_fit and only is not None:
+        # Keep default schemas for availability diagnostics and admit explicitly
+        # selected registry extras. The probe validates the full subset after merging.
+        only = {spec.name for spec in _agent._BUILTINS} | _agent.select(names=only)
     try:
         tools = _agent.builtin_tools(
             client,
             max_spend=args.max_spend,
             output_dir=str(args.output) if args.output else None,
-            only=set(args.tool) if args.tool and not tool_fit else None,
+            only=only,
             config=doc,  # #58: honor defaults.<cmd>.* in tools
             shell=shell_on,
             shell_root=os.getcwd(),
