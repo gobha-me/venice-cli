@@ -8,6 +8,7 @@ import json
 import os
 import shlex
 import signal
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -110,6 +111,17 @@ class AudioPlayerBoundaryTests(unittest.TestCase):
         self.assertIs(audio_player.play(self.audio), True)
         self.assertEqual(self.recorded_call()["player"], "aplay")
 
+    def test_directory_named_like_player_is_not_selected(self):
+        (self.bin / "paplay").mkdir(mode=0o755)
+        self.install_player("aplay")
+        self.install_player("ffplay")
+
+        selected, _ = audio_player.find_player()
+
+        self.assertEqual(selected, "aplay")
+        self.assertIs(audio_player.play(self.audio), True)
+        self.assertEqual(self.recorded_call()["player"], "aplay")
+
     def test_executable_later_on_path_wins_over_lower_priority_player(self):
         later = self.root / "more player tools"
         later.mkdir()
@@ -170,6 +182,42 @@ class AudioPlayerBoundaryTests(unittest.TestCase):
             f"aplay exited {-signal.SIGTERM}; saved to {self.audio}\n",
         )
         self.assertFalse(self.record.exists())
+
+    def test_ctrl_c_during_playback_returns_false_and_keeps_audio_file(self):
+        self.install_player("aplay")
+        player = self.bin / "paplay"
+        player.write_text(
+            _python_launcher(
+                "import os, signal\nos.killpg(os.getpgrp(), signal.SIGINT)\n"
+            ),
+            encoding="utf-8",
+        )
+        player.chmod(0o755)
+        probe = (
+            "import signal, sys\n"
+            "from pathlib import Path\n"
+            "from venice import audio_player\n"
+            "signal.signal(signal.SIGINT, signal.default_int_handler)\n"
+            "print(repr(audio_player.play(Path(sys.argv[1]))))\n"
+        )
+        import_root = Path(audio_player.__file__).resolve().parents[1]
+        # Deliver terminal-style SIGINT only to the playback probe and its player.
+        result = subprocess.run(
+            [sys.executable, "-c", probe, str(self.audio)],
+            env={**os.environ, "PYTHONPATH": str(import_root)},
+            start_new_session=True,
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=10,
+        )
+
+        self.assertEqual(result.stdout, "False\n")
+        self.assertEqual(
+            result.stderr, f"playback aborted (); file is at {self.audio}\n"
+        )
+        self.assertFalse(self.record.exists())
+        self.assertTrue(self.audio.is_file())
 
     def test_invalid_executable_returns_false_without_trying_another_player(self):
         self.install_player("aplay")
