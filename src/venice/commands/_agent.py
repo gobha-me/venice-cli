@@ -216,14 +216,16 @@ class CacheGuardEvent(NamedTuple):
     message: str
 
 
-def _usd_per_million_tokens(pricing, key) -> Optional[float]:
+def _usd_per_million_tokens(
+    pricing, key, *, coerce=_numeric.non_negative_float,
+) -> Optional[_numeric.Amount]:
     """Read and validate the catalog's `pricing.<key>.usd` rate."""
     if not isinstance(pricing, dict):
         return None
     node = pricing.get(key)
     if isinstance(node, dict) and "usd" in node:
         try:
-            return _numeric.non_negative_float(node["usd"])
+            return coerce(node["usd"])
         except ValueError:
             raise ValueError(f"invalid catalog pricing for {key}") from None
     return None

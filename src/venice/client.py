@@ -80,6 +80,7 @@ class VeniceClient:
         self.base_url = (base_url or config.DEFAULT_BASE_URL).rstrip("/")
         self.timeout = timeout
         self.user_agent = user_agent
+        self.get_json_parse_float: Callable[[str], Any] = float
 
     def request(
         self,
@@ -149,7 +150,7 @@ class VeniceClient:
 
     def get_json(self, path: str, params: Optional[dict] = None) -> dict:
         status, ctype, raw = self.request("GET", path, params=params)
-        return self._decode_json(status, path, ctype, raw)
+        return self._decode_json(status, path, ctype, raw, parse_float=self.get_json_parse_float)
 
     def post_for_bytes_or_json(
         self, path: str, body: dict
@@ -359,11 +360,11 @@ class VeniceClient:
             raise VeniceAPIError(0, url, "video download connection failed") from None
 
     @staticmethod
-    def _decode_json(status: int, path: str, ctype: str, raw: bytes) -> dict:
+    def _decode_json(status: int, path: str, ctype: str, raw: bytes, *, parse_float=float) -> dict:
         if not raw:
             return {}
         try:
-            return json.loads(raw.decode("utf-8"))
+            return json.loads(raw.decode("utf-8"), parse_float=parse_float)
         except (UnicodeDecodeError, json.JSONDecodeError) as e:
             raise VeniceAPIError(
                 status, path, f"non-JSON response ({ctype}): {e}"

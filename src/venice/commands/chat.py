@@ -16,7 +16,7 @@ import json
 import os
 import sys
 import time
-from decimal import Decimal
+from decimal import ROUND_CEILING, Decimal, localcontext
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Optional
@@ -718,25 +718,28 @@ def _tools_session(args, client, models, model):
 
 
 def _tool_fit_tier_quote(pricing, context, max_tokens, *, base_pricing=None) -> Optional[Decimal]:
-    input_rate = _agent._usd_per_million_tokens(pricing, "input")
-    output_rate = _agent._usd_per_million_tokens(pricing, "output")
+    read_rate = _agent._usd_per_million_tokens
+    coerce = _numeric.non_negative_decimal
+    input_rate = read_rate(pricing, "input", coerce=coerce)
+    output_rate = read_rate(pricing, "output", coerce=coerce)
     if input_rate is None or output_rate is None:
         return None
     for key in ("cache_input", "cache_write", "cache_write_1h"):
         rates = pricing if key in pricing else base_pricing
-        rate = _agent._usd_per_million_tokens(rates, key)
+        rate = read_rate(rates, key, coerce=coerce)
         if rate is None and rates is not None and key in rates:
             raise ValueError(f"invalid catalog pricing for {key}")
         if rate is not None:
             input_rate = max(input_rate, rate)
-    # Multiply at catalog units and convert to USD in decimal for the cap check.
-    return (context * Decimal(str(input_rate))
-            + max_tokens * Decimal(str(output_rate))) / 1_000_000
+    # Round upward if the calculation exceeds the decimal context's precision.
+    with localcontext() as decimal_context:
+        decimal_context.rounding = ROUND_CEILING
+        return (context * input_rate + max_tokens * output_rate) / 1_000_000
 
 
 def _tool_fit_token_limit(value) -> Optional[int]:
     """Read a catalog numeric limit as the greatest allowed whole token count."""
-    if type(value) not in (int, float) or value < 0:
+    if type(value) not in (int, float, Decimal) or value < 0:
         return None
     try:
         return int(value)
@@ -914,6 +917,7 @@ def _run_tool_fit(args, message: str) -> int:
         return 2
     try:
         client = build_client_from_auth()
+        client.get_json_parse_float = Decimal
         models = _models.catalog(client, "text")
         model, rc = _models.resolve_model(args.model, models, label="chat", noun="text model")
         if rc is not None:

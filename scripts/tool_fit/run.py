@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unicodedata
+from collections.abc import Iterator
 from pathlib import Path
 
 
@@ -139,7 +140,7 @@ def normalized_title(title: str) -> str:
     return "-".join(re.findall(r"[a-z0-9]+", folded))
 
 
-def issue_gap_key(body: str) -> str | None:
+def issue_gap_keys(body: str) -> Iterator[str]:
     fence = ""
     for line in body.splitlines():
         fence_line = CODE_FENCE.fullmatch(line)
@@ -154,17 +155,14 @@ def issue_gap_key(body: str) -> str | None:
         if not fence:
             marker = MARKER.fullmatch(line)
             if marker:
-                return marker[1]
-    return None
+                yield marker[1]
 
 
 def draft_gaps(results: list[dict], issues: list[dict]) -> list[dict]:
     known = set()
     for issue in issues:
         known.add(normalized_title(issue["title"]))
-        key = issue_gap_key(issue.get("body") or "")
-        if key:
-            known.add(key)
+        known.update(issue_gap_keys(issue.get("body") or ""))
 
     gaps: dict[str, dict] = {}
     for field, kind in (("missing_tools", "Missing tool"), ("time_savers", "Time-saver")):
