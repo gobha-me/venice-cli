@@ -18,6 +18,7 @@ import sys
 import time
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Optional
 
 from .. import _numeric, _redact, auth, userconfig
@@ -727,14 +728,37 @@ def _tool_fit_tools(args, chat_tools, client, models, model):
     tools = {tool.name: tool for tool in chat_tools}
     root = os.getcwd()
     doc = userconfig.load_config()
-    for tool in _code.code_tools(root, client, assets=True, config=doc):
-        tools.setdefault(tool.name, tool)
-    if _agent.resolve_web_search_model(models, None, model) is not None:
-        search = _code.web_search_tool(None, model, models=models)
-        tools.setdefault(search.name, search)
+    code_args = SimpleNamespace(
+        planner=None, scout=None, spawn=None, web_search=None, web_search_model=None,
+    )
+    userconfig.apply_defaults(code_args, "code", doc)
+    coding_tools = _code.code_tools(
+        root, client, assets=True, config=doc, memory=bool(code_args.planner),
+    )
+
+    search = None
+    # With no coding preference, assess web search whenever the catalog supports it.
+    if code_args.web_search is not False:
+        search_model = _agent.resolve_web_search_model(models, code_args.web_search_model, model)
+        if (search_model and any(isinstance(row, dict) and row.get("id") == search_model
+                                 for row in models)
+                and _agent.supports_web_search(models, search_model) is not False):
+            search = _code.web_search_tool(None, model, models=models, search_model=search_model)
+    # These factories supply schemas only. The probe never invokes the tools.
+    if code_args.planner or code_args.scout:
+        coding_tools.append(_code.scout_tool(None, model, root, client, {}, web_tool=search))
+    if code_args.planner or code_args.spawn:
+        coding_tools.append(_code.spawn_tool(None, model, {}, coding_tools))
     review = _review.tool_fit_review_tool(root, client, models, model, doc)
     if review is not None:
-        tools.setdefault(review.name, review)
+        coding_tools.append(review)
+    if search is not None:
+        coding_tools.append(search)
+    if code_args.planner:
+        coding_tools.append(_code.merge_tool([]))
+
+    for tool in coding_tools:
+        tools.setdefault(tool.name, tool)
     if args.tool:
         requested = set(args.tool)
         unavailable = requested.difference(tools)
