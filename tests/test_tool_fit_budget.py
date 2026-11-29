@@ -3,12 +3,16 @@
 import contextlib
 import io
 import json
+import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
+from venice import config, userconfig
 from venice.cli import main
 from venice.client import VeniceAPIError, VeniceClient
 from venice.commands import chat
+from venice.userconfig import load_config
 
 
 class TestToolFitBudget(unittest.TestCase):
@@ -92,6 +96,18 @@ class TestToolFitBudget(unittest.TestCase):
                 self.assertEqual(output, "")
                 self.assertIn(flag, error)
 
+    def test_decimal_catalog_rate_is_not_rounded_down_to_fit_cap(self):
+        # The exact bound is $0.2129920000000000032768 at this catalog rate.
+        self.spec["pricing"]["input"]["usd"] = "4.0000000000000001"
+
+        status, output, error = self.invoke("--max-spend", "0.212992", "--max-tokens", "4096")
+
+        self.assertEqual(self.client.post_json.call_count, 0,
+                         "the exact catalog quote exceeds the cap")
+        self.assertEqual(status, 1)
+        self.assertEqual(output, "")
+        self.assertIn("--max-spend", error)
+
     def test_lower_session_cap_blocks_before_completion_even_with_yes(self):
         for config, options in (
             ({}, ("--session-max-spend", "0.212991")),
@@ -107,6 +123,30 @@ class TestToolFitBudget(unittest.TestCase):
                 self.assertNotEqual(status, 0)
                 self.assertEqual(output, "")
                 self.assertIn("--session-max-spend", error)
+
+    def test_session_cap_from_config_file_preserves_decimal_boundary(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "config.json"
+            with mock.patch.object(config, "CONFIG_FILE", path), \
+                    mock.patch.object(userconfig, "load_config", load_config):
+                path.write_text(
+                    '{"defaults":{"chat":{"session_max_spend":0.212991999999999999999}}}',
+                    encoding="utf-8",
+                )
+                status, output, error = self.invoke("--max-spend", "1", "--max-tokens", "4096")
+
+                self.client.post_json.assert_not_called()
+                self.assertEqual(status, 1)
+                self.assertEqual(output, "")
+                self.assertIn("--session-max-spend", error)
+
+                path.write_text('{"defaults":{"chat":{"session_max_spend":0.212992}}}',
+                                encoding="utf-8")
+                status, output, error = self.invoke("--max-spend", "1", "--max-tokens", "4096")
+
+        self.assertEqual(status, 0, error)
+        self.client.post_json.assert_called_once()
+        self.assertEqual(json.loads(output)["effective_max_spend_usd"], 0.212992)
 
     def test_exact_session_cap_overrides_lower_config_default_and_permits_completion(self):
         self.config["defaults"] = {"chat": {"session_max_spend": 0.001}}

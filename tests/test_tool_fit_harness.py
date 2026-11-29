@@ -269,6 +269,23 @@ class TestToolFitHarness(unittest.TestCase):
         self.assertNotIn("batch-image-export", [draft["key"] for draft in report["draft_issues"]])
         self.assertFalse((path / "drafts" / "batch-image-export.md").exists())
 
+    def test_open_issue_deduplicates_each_gap_it_marks(self):
+        self.issues = [{
+            "title": "Design archive improvements",
+            "body": (
+                "<!-- tool-fit-gap: archive-reader -->\n\n"
+                "Read the original design files.\n\n"
+                "<!-- tool-fit-gap: project-index -->\n\n"
+                "Make the archive discoverable in project search.\n"
+            ),
+        }]
+
+        path, report = self.read_report()
+
+        expected = ["batch-image-export", "offline-preview"]
+        self.assertCountEqual([draft["key"] for draft in report["draft_issues"]], expected)
+        self.assertCountEqual([file.stem for file in (path / "drafts").iterdir()], expected)
+
     def test_only_live_issue_markers_suppress_drafts(self):
         self.issues = [{
             "title": "Access the archive",
@@ -453,3 +470,18 @@ class TestToolFitHarness(unittest.TestCase):
         self.assertEqual(list(self.output.iterdir()), [path])
         self.assertEqual({file: file.read_bytes() for file in path.rglob("*") if file.is_file()},
                          previous_files)
+
+    def test_successive_runs_keep_separate_reports_and_drafts(self):
+        first, _ = self.read_report()
+        first_files = {file: file.read_bytes() for file in first.rglob("*") if file.is_file()}
+        self.answers = {task["id"]: answer("yes") for task in TASKS}
+
+        second, report = self.read_report()
+
+        self.assertNotEqual(first, second)
+        self.assertCountEqual(self.output.iterdir(), [first, second])
+        self.assertEqual(report["draft_issues"], [])
+        self.assertFalse((second / "drafts").exists())
+        self.assertIn("No new gaps to draft.", (second / "report.md").read_text(encoding="utf-8"))
+        self.assertEqual({file: file.read_bytes() for file in first.rglob("*") if file.is_file()},
+                         first_files)
