@@ -402,6 +402,33 @@ class AudioPlayerBoundaryTests(unittest.TestCase):
                 self.assertEqual(output.getvalue(), "")
                 self.assertEqual(self.recorded_call()["player"], "paplay")
 
+    def test_fallback_exits_126_and_127_are_reported_as_player_failures(self):
+        self.install_player("paplay", executable=False)
+        unexpected_call = self.root / "ffplay invocation"
+        other_player = self.bin / "ffplay"
+        other_player.write_text(
+            f"#!/bin/sh\n: > {shlex.quote(str(unexpected_call))}\n",
+            encoding="utf-8",
+        )
+        other_player.chmod(0o755)
+
+        for status in (126, 127):
+            with self.subTest(status=status):
+                self.record.unlink(missing_ok=True)
+                self.install_player("aplay", status=status)
+
+                with contextlib.redirect_stderr(io.StringIO()) as errors:
+                    self.assertIs(audio_player.play(self.audio), False)
+
+                self.assertEqual(
+                    errors.getvalue(), f"aplay exited {status}; saved to {self.audio}\n"
+                )
+                self.assertEqual(
+                    self.recorded_call(),
+                    {"player": "aplay", "argv": ["-q", str(self.audio)]},
+                )
+                self.assertFalse(unexpected_call.exists())
+
     def test_noisy_player_failure_reports_only_the_playback_diagnostic(self):
         self.install_player("aplay")  # Only the fallback writes the invocation record.
         player = self.bin / "paplay"
@@ -1024,6 +1051,23 @@ class AudioPlayerBoundaryTests(unittest.TestCase):
 
         self.assertIs(audio_player.play(audio), True)
         self.assertEqual(played.read_bytes(), saved_audio)
+        self.assertFalse(self.record.exists())
+
+    def test_working_directory_is_skipped_when_path_has_no_entry_for_it(self):
+        self.install_player("paplay").rename(self.root / "paplay")
+        self.addCleanup(os.chdir, Path.cwd())
+        os.chdir(self.root)
+
+        self.assertIsNone(audio_player.find_player())
+        self.assertIs(audio_player.has_player(), False)
+        with contextlib.redirect_stderr(io.StringIO()) as errors:
+            self.assertIs(audio_player.play(self.audio), False)
+
+        self.assertEqual(
+            errors.getvalue(),
+            f"no audio player found (tried {'/'.join(PLAYERS)})\n"
+            f"saved to {self.audio}; play manually with your preferred tool.\n",
+        )
         self.assertFalse(self.record.exists())
 
     def test_empty_path_entry_can_select_a_player_in_the_callers_directory(self):
