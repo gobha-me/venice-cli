@@ -434,6 +434,32 @@ class AudioPlayerBoundaryTests(unittest.TestCase):
             self.recorded_call(), {"player": "afplay", "argv": [str(self.audio)]}
         )
 
+    def test_player_wrapper_can_find_its_helper_on_a_later_path_entry(self):
+        helpers = self.root / "player helper tools"
+        helpers.mkdir()
+        helper = self.install_player("audio-decoder", status=42)
+        helper.rename(helpers / helper.name)
+        self.install_player("paplay", executable=False)
+        fallback_launches = self.root / "fallback launches"
+        self.install_player("ffplay", trace=fallback_launches)
+        wrapper = self.bin / "aplay"
+        wrapper.write_text('#!/bin/sh\nexec audio-decoder "$@"\n', encoding="utf-8")
+        wrapper.chmod(0o755)
+        search_path = os.pathsep.join((str(self.bin), str(helpers)))
+
+        with (
+            patch.dict(os.environ, {"PATH": search_path}),
+            contextlib.redirect_stderr(io.StringIO()) as errors,
+        ):
+            self.assertIs(audio_player.play(self.audio), False)
+
+        self.assertEqual(errors.getvalue(), f"aplay exited 42; saved to {self.audio}\n")
+        self.assertEqual(
+            self.recorded_call(),
+            {"player": "audio-decoder", "argv": ["-q", str(self.audio)]},
+        )
+        self.assertFalse(fallback_launches.exists())
+
     def test_player_lookup_uses_directory_search_permission(self):
         unsearchable = self.root / "read only tools"
         unsearchable.mkdir()
