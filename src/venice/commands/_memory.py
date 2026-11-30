@@ -142,6 +142,11 @@ def _load(path: Path, *, kind: str, strict: bool) -> dict:
         raw = Path(path).read_text(encoding="utf-8")
     except FileNotFoundError:
         return _fresh(kind)
+    except UnicodeDecodeError as e:
+        if strict:
+            raise MemStoreError(f"malformed memory store {path}: {e}")
+        print(f"venice: ignoring malformed memory store {path}: {e}", file=sys.stderr)
+        return _fresh(kind)
     except OSError as e:
         if strict:
             raise MemStoreError(f"cannot read memory store {path}: {e}")
