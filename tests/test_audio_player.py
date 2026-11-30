@@ -1068,6 +1068,67 @@ class AudioPlayerBoundaryTests(unittest.TestCase):
             [f"wrote {len(WAV_BYTES)} bytes to {output.resolve()}"],
         )
 
+    def test_tts_terminal_auto_play_keeps_audio_when_fallback_cannot_launch(self):
+        pipe = self.bin / "paplay"
+        os.mkfifo(pipe)
+        pipe.chmod(0o755)
+        player = self.bin / "aplay"
+        player.write_text("#!./missing-player-interpreter\n", encoding="utf-8")
+        player.chmod(0o755)
+        self.install_player("ffplay")  # Only ffplay can write the invocation record.
+        output = self.root / "speech with spaces.wav"
+        master, terminal = os.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, terminal)
+
+        with FakeVenice() as api:
+            api.set_models(
+                "tts",
+                [
+                    {
+                        "id": "tts-kokoro",
+                        "type": "tts",
+                        "model_spec": {
+                            "supported_formats": ["wav"],
+                            "default_format": "wav",
+                        },
+                    }
+                ],
+            )
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "venice",
+                    "tts",
+                    "Example text",
+                    "--yes",
+                    "--no-balance",
+                    "--output",
+                    str(output),
+                ],
+                cwd=self.root,
+                env=build_env(self.root, base_url=api.base_url),
+                stdin=subprocess.DEVNULL,
+                stdout=terminal,
+                stderr=subprocess.PIPE,
+                encoding="utf-8",
+                check=False,
+                timeout=10,
+            )
+
+        launch_error = OSError(errno.ENOENT, os.strerror(errno.ENOENT), "aplay")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            result.stderr.splitlines()[1:],
+            [
+                f"wrote {len(WAV_BYTES)} bytes to {output.resolve()}",
+                f"playback aborted ({launch_error}); file is at {output}",
+            ],
+        )
+        self.assertEqual(output.read_bytes(), WAV_BYTES)
+        self.assertFalse(self.record.exists())
+
     def test_tts_no_play_overrides_terminal_auto_play(self):
         self.install_player("paplay", executable=False)
         self.install_player("aplay", status=41)
@@ -1709,6 +1770,22 @@ class AudioPlayerBoundaryTests(unittest.TestCase):
         self.assertEqual(result.stderr, "")
         self.assertEqual(
             self.recorded_call(), {"player": "paplay", "argv": [str(self.audio)]}
+        )
+
+    def test_path_with_only_empty_entries_reports_working_directory_player_exit(self):
+        launches = self.root / "player launches"
+        self.install_player("aplay", status=59, trace=launches).rename(
+            self.root / "aplay"
+        )
+
+        # A PATH consisting of one separator names the working directory twice.
+        result = self.play_from_temp_directory(self.audio, search_path=os.pathsep)
+
+        self.assertEqual(result.stdout, "False\n")
+        self.assertEqual(result.stderr, f"aplay exited 59; saved to {self.audio}\n")
+        self.assertEqual(launches.read_text(encoding="utf-8"), "aplay\n")
+        self.assertEqual(
+            self.recorded_call(), {"player": "aplay", "argv": ["-q", str(self.audio)]}
         )
 
     def test_relative_path_lookup_follows_changes_to_working_directory(self):
