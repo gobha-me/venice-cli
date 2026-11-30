@@ -231,6 +231,21 @@ class TestToolFitChat(unittest.TestCase):
         self.assertCountEqual(json.loads(out)["tools"], selected)
         self.mcp_invoke.assert_not_called()
 
+    def test_explicit_video_selection_adds_schema_only_to_chat_inventory(self):
+        self.config["defaults"]["code"] = {"assets": False}
+
+        rc, out, err = self.run_probe("--no-mcp", "--tool", "venice_video")
+
+        self.assertEqual(rc, 0, err)
+        self.client.post_json.assert_called_once()
+        payload = self.client.post_json.call_args.args[1]
+        self.assertEqual([row["function"]["name"] for row in payload["tools"]], ["venice_video"])
+        self.assertEqual(payload["tool_choice"], "none")
+        self.assertEqual(json.loads(out)["tools_by_command"], {
+            "venice chat --tools": ["venice_video"],
+            "venice code": [],
+        })
+
     def test_unavailable_index_tool_rejects_entire_selection_before_completion(self):
         for selection in (("--tool", "project_search"),
                           ("--tool", "read_file", "--tool", "project_search")):

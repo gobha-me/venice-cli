@@ -1,5 +1,6 @@
 """Offline tests for the on-demand tool-fit harness (#280)."""
 import contextlib
+import importlib.util
 import io
 import json
 import os
@@ -15,6 +16,8 @@ from venice import cli
 from venice.client import VeniceClient
 from venice.commands import chat
 
+
+needs_yaml = unittest.skipUnless(importlib.util.find_spec("yaml"), "PyYAML not installed")
 
 TASKS = [
     {
@@ -360,7 +363,8 @@ class TestToolFitHarness(unittest.TestCase):
         tasks = tool_fit.load_tasks(tool_fit.HERE / "tasks.yaml")
         self.answers = {task["id"]: answer("yes") for task in tasks}
 
-        path, report = self.read_report(tasks=False)
+        with mock.patch.dict(sys.modules, {"yaml": None}):
+            path, report = self.read_report(tasks=False)
 
         self.assertEqual(len(report["results"]), 10)
         self.assertEqual({row["id"].split("-", 1)[0] for row in report["results"]},
@@ -370,20 +374,50 @@ class TestToolFitHarness(unittest.TestCase):
         self.assertFalse((path / "drafts").exists())
         self.assertIn("--no-mcp", self.commands[1][0])
 
-    def test_non_json_tasks_use_the_yaml_loader(self):
-        source = (
-            "- id: code\n"
-            "  description: Rename a shared helper.\n"
-            "  success_hint: Update every caller.\n"
+    @needs_yaml
+    def test_yaml_tasks_allow_an_explicit_override_of_merged_defaults(self):
+        self.tasks.write_text(
+            "- <<: {description: Default description., success_hint: Update every caller.}\n"
+            "  id: code\n"
+            "  description: >-\n"
+            "    Rename a shared\n"
+            "    helper.\n",
+            encoding="utf-8",
         )
-        self.tasks.write_text(source, encoding="utf-8")
-        yaml = mock.Mock()
-        yaml.safe_load.return_value = [TASKS[2]]
+        self.answers = {"code": answer("yes")}
 
-        with mock.patch.dict(sys.modules, {"yaml": yaml}):
-            self.assertEqual(tool_fit.load_tasks(self.tasks), [TASKS[2]])
+        _, report = self.read_report()
 
-        yaml.safe_load.assert_called_once_with(source)
+        self.assertEqual(report["results"], [{**TASKS[2], **answer("yes")}])
+        _, prompt = self.commands[1]
+        self.assertIn(TASKS[2]["description"], prompt)
+        self.assertIn(TASKS[2]["success_hint"], prompt)
+
+    @needs_yaml
+    def test_duplicate_yaml_fields_stop_before_subprocesses(self):
+        fields = {
+            "explicit": '- id: original\n  "id": code\n  description: Rename a helper.\n',
+            "merged": (
+                "- id: code\n"
+                "  <<:\n"
+                "    description: Rename a helper.\n"
+                "    description: Create a helper.\n"
+            ),
+        }
+        self.answers = {"code": answer("yes")}
+        for case, source in fields.items():
+            with self.subTest(case=case):
+                self.tasks.write_text(
+                    source + "  success_hint: Update every caller.\n", encoding="utf-8",
+                )
+
+                status, out, err = self.run_harness()
+
+                self.assertEqual(self.commands, [])
+                self.assertEqual(status, 1)
+                self.assertEqual(out, "")
+                self.assertIn("duplicate mapping key", err)
+                self.assertFalse(self.output.exists())
 
     def test_invalid_task_lists_stop_before_subprocesses(self):
         cases = {
