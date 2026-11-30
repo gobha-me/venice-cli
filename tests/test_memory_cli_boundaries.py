@@ -1,5 +1,6 @@
 """Check scope and malformed-store boundaries through ``python -m venice``."""
 
+import errno
 import json
 import subprocess
 import sys
@@ -164,6 +165,62 @@ class TestMemoryCLIBoundaries(unittest.TestCase):
                 )
                 self.assertEqual(self.snapshot(), original)
 
+    def test_note_store_directory_warns_on_reads_and_blocks_removal(self):
+        broken = self.project_store / "memory.json"
+        broken.mkdir()
+        (broken / "keep.txt").write_bytes(b"keep this directory intact\n")
+        self.write_note(self.global_store, "kept-note", "global body")
+        original = self.snapshot()
+        detail = (
+            f"cannot read memory store {broken}: "
+            f"[Errno {errno.EISDIR}] Is a directory: {str(broken)!r}"
+        )
+        for arguments, code, diagnostic in (
+            (
+                ("ls",),
+                0,
+                (
+                    f"venice: {detail}\n"
+                    "no saved memory notes (project). The agent writes them with "
+                    "`venice chat --memory` / `venice code --memory`.\n"
+                ),
+            ),
+            (
+                ("show", "kept-note"),
+                1,
+                f"venice: {detail}\nmemory: no note named 'kept-note'\n",
+            ),
+            (("rm", "kept-note"), 1, f"memory: {detail}\n"),
+        ):
+            with self.subTest(action=arguments[0]):
+                self.assertEqual(
+                    self.invoke(*arguments, "--scope", "project"),
+                    (code, "", diagnostic),
+                )
+                self.assertEqual(self.snapshot(), original)
+
+    def test_default_show_falls_back_after_invalid_utf8_in_project_store(self):
+        broken = self.project_store / "memory.json"
+        broken.write_bytes(b"\xff")
+        self.write_note(self.global_store, "kept-note", "global body")
+        original = self.snapshot()
+        result = self.invoke("show", "kept-note")
+        self.assertEqual(self.snapshot(), original)
+        self.assertEqual(
+            result,
+            (
+                0,
+                (
+                    "name:    kept-note\nscope:   global\ntype:    note\n"
+                    f"created: {NOTE_TIME}\nupdated: {NOTE_TIME}\n---\nglobal body\n"
+                ),
+                (
+                    f"venice: ignoring malformed memory store {broken}: "
+                    "'utf-8' codec can't decode byte 0xff in position 0: invalid start byte\n"
+                ),
+            ),
+        )
+
     def test_invalid_utf8_is_reported_as_a_malformed_store(self):
         self.write_note(self.project_store, "kept-note", "project body")
         broken = self.global_store / "memory.json"
@@ -191,6 +248,12 @@ class TestMemoryCLIBoundaries(unittest.TestCase):
                 result = self.invoke(*arguments, "--scope", "global")
                 self.assertEqual(self.snapshot(), original)
                 self.assertEqual(result, (code, "", diagnostic))
+
+    def test_tasks_with_no_task_store_ignores_corrupt_project_notes(self):
+        (self.project_store / "memory.json").write_bytes(b"\xff")
+        original = self.snapshot()
+        self.assertEqual(self.invoke("tasks"), (0, "", "no tasks in this project.\n"))
+        self.assertEqual(self.snapshot(), original)
 
     def test_tasks_does_not_use_global_tasks_when_project_store_is_missing(self):
         task = {"id": "1", "status": "pending", "text": "other project task"}
