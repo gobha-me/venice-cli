@@ -10,7 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unicodedata
-from collections.abc import Iterator
+from collections.abc import Hashable, Iterator
 from pathlib import Path
 
 
@@ -44,7 +44,7 @@ def load_tasks(path: Path) -> list[dict]:
     source = path.read_text(encoding="utf-8")
     try:
         # The bundled task list uses JSON syntax, which is also valid YAML.
-        tasks = json.loads(source)
+        tasks = json.loads(source, object_pairs_hook=unique_fields)
     except json.JSONDecodeError:
         try:
             import yaml
@@ -52,6 +52,11 @@ def load_tasks(path: Path) -> list[dict]:
             raise ValueError("install PyYAML with scripts/tool_fit/requirements.txt "
                              "to load task YAML outside JSON syntax") from None
         try:
+            loader = yaml.SafeLoader(source)
+            try:
+                check_yaml_mapping_keys(loader)
+            finally:
+                loader.dispose()
             tasks = yaml.safe_load(source)
         except yaml.YAMLError:
             raise ValueError(f"invalid task YAML in {path}") from None
@@ -72,6 +77,35 @@ def load_tasks(path: Path) -> list[dict]:
         seen.add(task_id)
         result.append(row)
     return result
+
+
+def check_yaml_mapping_keys(loader) -> None:
+    # Inspect the composed mappings before SafeLoader flattens merges and
+    # collapses duplicate keys. An explicit field may still override a merge.
+    pending = [loader.get_single_node()]
+    visited = set()
+    merge_key = object()
+    while pending:
+        node = pending.pop()
+        if node is None or node in visited:
+            continue
+        visited.add(node)
+        if node.id == "sequence":
+            pending.extend(node.value)
+        elif node.id == "mapping":
+            pairs = []
+            for key_node, value_node in node.value:
+                if key_node.tag == "tag:yaml.org,2002:merge":
+                    key = merge_key
+                elif key_node.tag == "tag:yaml.org,2002:value":
+                    key = key_node.value
+                else:
+                    key = loader.construct_object(key_node, deep=True)
+                if not isinstance(key, Hashable):
+                    raise ValueError("task YAML contains an unhashable mapping key")
+                pairs.append((key, None))
+                pending.append(value_node)
+            unique_fields(pairs)
 
 
 def open_issues() -> list[dict]:
@@ -123,7 +157,7 @@ def parse_answers(content: str, tasks: list[dict]) -> list[dict]:
 def unique_fields(pairs: list) -> dict:
     result = dict(pairs)
     if len(result) != len(pairs):
-        raise ValueError("model response contains a duplicate JSON key")
+        raise ValueError("duplicate mapping key")
     return result
 
 
@@ -142,7 +176,11 @@ def normalized_title(title: str) -> str:
 
 def issue_gap_keys(body: str) -> Iterator[str]:
     fence = ""
+    in_comment = False
     for line in body.splitlines():
+        if in_comment:
+            in_comment = "-->" not in line
+            continue
         fence_line = CODE_FENCE.fullmatch(line)
         if fence_line:
             delimiter, suffix = fence_line.groups()
@@ -152,10 +190,13 @@ def issue_gap_keys(body: str) -> Iterator[str]:
             elif delimiter[0] == "~" or "`" not in suffix:
                 fence = delimiter
             continue
-        if not fence:
-            marker = MARKER.fullmatch(line)
-            if marker:
-                yield marker[1]
+        if fence:
+            continue
+        marker = MARKER.fullmatch(line)
+        if marker:
+            yield marker[1]
+        elif re.match(r" {0,3}<!--", line):
+            in_comment = "-->" not in line
 
 
 def draft_gaps(results: list[dict], issues: list[dict]) -> list[dict]:
