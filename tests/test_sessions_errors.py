@@ -387,6 +387,79 @@ class SessionsErrorTests(unittest.TestCase):
                     (self._run(*args), self._snapshot()), (expected, before)
                 )
 
+    def test_send_latest_skips_newer_corrupt_session_and_queues_for_valid_session(self):
+        saved = self._saved()
+        (self.store / "broken.json").write_text(
+            json.dumps(
+                {
+                    "command": "code",
+                    "updated": "9999-01-01T00:00:00+00:00",
+                    "messages": [{"content": "missing role"}],
+                }
+            ),
+            encoding="utf-8",
+        )
+        before = self._snapshot()
+
+        self.assertEqual(
+            self._run("send", "latest", "queue for the valid session"),
+            (0, "", f"queued steering message for session {saved.id} (1 pending)\n"),
+        )
+        mailbox = self.store / saved.id / "mailbox"
+        self.assertEqual(
+            [(path.suffix, path.read_bytes()) for path in mailbox.iterdir()],
+            [(".msg", b"queue for the valid session")],
+        )
+        self.assertEqual(
+            {
+                name: entry
+                for name, entry in self._snapshot().items()
+                if Path(name).parts[0] != saved.id
+            },
+            before,
+        )
+
+    def test_show_unreadable_session_reports_permission_error_and_preserves_file(self):
+        saved = self._saved()
+        path = self.store / f"{saved.id}.json"
+        before = self._snapshot()
+        original_mode = stat.S_IMODE(path.stat().st_mode)
+        path.chmod(0)
+        try:
+            self.assertFalse(os.access(path, os.R_OK), "fixture must really deny reads")
+            result = self._run("show", saved.id)
+        finally:
+            path.chmod(original_mode)
+
+        denied = PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(path))
+        self.assertEqual(
+            result, (1, "", f"sessions: cannot read session {path}: {denied}\n")
+        )
+        self.assertEqual(self._snapshot(), before)
+
+    def test_rm_read_only_store_does_not_claim_orphaned_mailbox_was_removed(self):
+        sidecar = self.store / "orphan"
+        mailbox = sidecar / "mailbox"
+        mailbox.mkdir(parents=True)
+        (mailbox / "20260101T000000.000000-abcdef.msg").write_bytes(b"keep this queued")
+        before = self._snapshot()
+        original_mode = stat.S_IMODE(self.store.stat().st_mode)
+        self.store.chmod(0o555)
+        self.addCleanup(self.store.chmod, original_mode)
+        self.assertFalse(
+            os.access(self.store, os.W_OK), "fixture must really deny writes"
+        )
+
+        result = self._run("rm", "orphan")
+
+        denied = PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(sidecar))
+        with self.subTest(check="diagnostic"):
+            self.assertEqual(
+                result, (1, "", f"sessions: cannot delete session 'orphan': {denied}\n")
+            )
+        with self.subTest(check="store contents"):
+            self.assertEqual(self._snapshot(), before)
+
 
 if __name__ == "__main__":
     unittest.main()
