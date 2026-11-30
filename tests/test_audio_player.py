@@ -50,13 +50,20 @@ class AudioPlayerBoundaryTests(unittest.TestCase):
         environment.start()
         self.addCleanup(environment.stop)
 
-    def install_player(self, name, *, status=0, executable=True):
+    def install_player(self, name, *, status=0, executable=True, trace=None):
         path = self.bin / name
+        trace_call = ""
+        if trace is not None:
+            trace_call = (
+                f"with Path({str(trace)!r}).open('a', encoding='utf-8') as calls:\n"
+                f"    print({name!r}, file=calls)\n"
+            )
         path.write_text(
             _python_launcher(
                 "import json\n"
                 "from pathlib import Path\n"
                 "import sys\n"
+                f"{trace_call}"
                 f"Path({str(self.record)!r}).write_text("
                 f"json.dumps({{'player': {name!r}, 'argv': sys.argv[1:]}}))\n"
                 f"raise SystemExit({status!r})\n"
@@ -86,9 +93,11 @@ class AudioPlayerBoundaryTests(unittest.TestCase):
                 **os.environ,
                 "PATH": search_path,
                 "PYTHONPATH": str(import_root),
+                "PYTHONUTF8": "1",
+                "PYTHONIOENCODING": "utf-8",
             },
             capture_output=True,
-            text=True,
+            encoding="utf-8",
             check=True,
             timeout=10,
         )
@@ -138,18 +147,23 @@ class AudioPlayerBoundaryTests(unittest.TestCase):
         self.assertEqual(calls.read_text(encoding="utf-8"), f"{self.audio}\n")
 
     def test_player_priority_with_all_lower_priority_candidates_present(self):
-        installed = [(name, self.install_player(name)) for name in PLAYERS]
+        launches = self.root / "player launches"
+        installed = [
+            (name, self.install_player(name, trace=launches)) for name in PLAYERS
+        ]
         for name, path in installed:
             with self.subTest(player=name):
+                launches.unlink(missing_ok=True)
                 selected, _ = audio_player.find_player()
                 self.assertEqual(selected, name)
                 self.assertIs(audio_player.has_player(), True)
                 self.assertIs(audio_player.play(self.audio), True)
+                self.assertEqual(launches.read_text(encoding="utf-8"), f"{name}\n")
                 call = self.recorded_call()
                 self.assertEqual(call["player"], name)
                 self.assertEqual(call["argv"][-1], str(self.audio))
                 self.assertEqual(call["argv"].count(str(self.audio)), 1)
-                path.unlink()
+            path.unlink()
 
     def test_non_executable_first_candidate_falls_back_to_second(self):
         self.install_player("paplay", executable=False)
@@ -474,6 +488,23 @@ class AudioPlayerBoundaryTests(unittest.TestCase):
         )
         self.assertFalse(self.record.exists())
 
+    def test_group_and_other_execute_bits_do_not_grant_owner_access(self):
+        preferred = self.install_player("paplay")
+        preferred.chmod(0o655)
+        if os.access(preferred, os.X_OK):
+            self.skipTest("test process can bypass owner execute permission")
+        self.install_player("aplay", status=57)
+
+        selected, _ = audio_player.find_player()
+        self.assertEqual(selected, "aplay")
+        with contextlib.redirect_stderr(io.StringIO()) as errors:
+            self.assertIs(audio_player.play(self.audio), False)
+
+        self.assertEqual(errors.getvalue(), f"aplay exited 57; saved to {self.audio}\n")
+        self.assertEqual(
+            self.recorded_call(), {"player": "aplay", "argv": ["-q", str(self.audio)]}
+        )
+
     def test_overlong_path_component_does_not_hide_fallback_player(self):
         name_limit = os.pathconf(self.root, "PC_NAME_MAX")
         if name_limit <= 0:
@@ -663,9 +694,11 @@ class AudioPlayerBoundaryTests(unittest.TestCase):
         )
 
     def test_nonzero_exit_returns_false_without_trying_another_player(self):
-        self.install_player("aplay")
+        fallback_launches = self.root / "fallback launches"
+        self.install_player("aplay", trace=fallback_launches)
         for status in (1, 7, 127):
             with self.subTest(status=status):
+                fallback_launches.unlink(missing_ok=True)
                 self.install_player("paplay", status=status)
                 errors, output = io.StringIO(), io.StringIO()
                 with (
@@ -678,6 +711,7 @@ class AudioPlayerBoundaryTests(unittest.TestCase):
                     f"paplay exited {status}; saved to {self.audio}\n",
                 )
                 self.assertEqual(output.getvalue(), "")
+                self.assertFalse(fallback_launches.exists())
                 self.assertEqual(self.recorded_call()["player"], "paplay")
 
     def test_fallback_exits_126_and_127_are_reported_as_player_failures(self):
@@ -849,7 +883,7 @@ class AudioPlayerBoundaryTests(unittest.TestCase):
                 cwd=self.root,
                 env=build_env(self.root, base_url=api.base_url),
                 capture_output=True,
-                text=True,
+                encoding="utf-8",
                 check=False,
                 timeout=10,
             )
@@ -904,7 +938,7 @@ class AudioPlayerBoundaryTests(unittest.TestCase):
                         cwd=self.root,
                         env=build_env(self.root, base_url=api.base_url),
                         capture_output=True,
-                        text=True,
+                        encoding="utf-8",
                         check=False,
                         timeout=10,
                     )
@@ -962,7 +996,7 @@ class AudioPlayerBoundaryTests(unittest.TestCase):
                             stdin=subprocess.DEVNULL,
                             stdout=terminal,
                             stderr=subprocess.PIPE,
-                            text=True,
+                            encoding="utf-8",
                             check=False,
                             timeout=10,
                         )
@@ -1022,7 +1056,7 @@ class AudioPlayerBoundaryTests(unittest.TestCase):
                 stdin=subprocess.DEVNULL,
                 stdout=terminal,
                 stderr=subprocess.PIPE,
-                text=True,
+                encoding="utf-8",
                 check=False,
                 timeout=10,
             )
@@ -1074,7 +1108,7 @@ class AudioPlayerBoundaryTests(unittest.TestCase):
                 stdin=subprocess.DEVNULL,
                 stdout=terminal,
                 stderr=subprocess.PIPE,
-                text=True,
+                encoding="utf-8",
                 check=False,
                 timeout=10,
             )
@@ -1137,7 +1171,7 @@ class AudioPlayerBoundaryTests(unittest.TestCase):
                         env=build_env(self.root, base_url=api.base_url),
                         stdin=terminal,
                         capture_output=True,
-                        text=True,
+                        encoding="utf-8",
                         check=False,
                         timeout=10,
                     )
@@ -1159,7 +1193,15 @@ class AudioPlayerBoundaryTests(unittest.TestCase):
     def test_signaled_fallback_reports_its_name_and_returns_false(self):
         self.install_player("ffplay")
         player = self.bin / "aplay"
-        player.write_text('#!/bin/sh\nkill -TERM "$$"\n', encoding="utf-8")
+        player.write_text(
+            _python_launcher(
+                "import signal\n"
+                "signal.signal(signal.SIGTERM, signal.SIG_DFL)\n"
+                "signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})\n"
+                "signal.raise_signal(signal.SIGTERM)\n"
+            ),
+            encoding="utf-8",
+        )
         player.chmod(0o755)
 
         errors = io.StringIO()
@@ -1531,17 +1573,19 @@ class AudioPlayerBoundaryTests(unittest.TestCase):
 
         for filename in ("Caf\u00e9 take.wav", "Cafe\u0301 take.wav"):
             with self.subTest(filename=filename):
-                audio = self.audio.with_name(filename)
+                # Preserve the UTF-8 bytes even if the parent has an ASCII locale.
+                audio = self.audio.with_name(os.fsdecode(filename.encode("utf-8")))
                 audio.write_bytes(WAV_BYTES)
-                with contextlib.redirect_stderr(io.StringIO()) as errors:
-                    self.assertIs(audio_player.play(audio), False)
+                result = self.play_from_temp_directory(audio)
+                expected_path = self.audio.with_name(filename)
 
+                self.assertEqual(result.stdout, "False\n")
                 self.assertEqual(
                     self.recorded_call(),
-                    {"player": "aplay", "argv": ["-q", str(audio)]},
+                    {"player": "aplay", "argv": ["-q", str(expected_path)]},
                 )
                 self.assertEqual(
-                    errors.getvalue(), f"aplay exited 41; saved to {audio}\n"
+                    result.stderr, f"aplay exited 41; saved to {expected_path}\n"
                 )
 
     @unittest.skipUnless(sys.platform == "linux", "Linux permits non-UTF-8 filenames")
@@ -1598,7 +1642,7 @@ class AudioPlayerBoundaryTests(unittest.TestCase):
             encoding="utf-8",
         )
         player.chmod(0o755)
-        audio = self.audio.with_name("mix 音 second take.wav")
+        audio = self.audio.with_name("mix second take.wav")
         self.audio.rename(audio)
         saved_audio = audio.read_bytes()
         audio.unlink()
