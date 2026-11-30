@@ -460,6 +460,51 @@ class SessionsErrorTests(unittest.TestCase):
         with self.subTest(check="store contents"):
             self.assertEqual(self._snapshot(), before)
 
+    def test_directory_at_session_path_is_preserved_by_show_send_and_rm(self):
+        self._saved()
+        path = self.store / "blocked.json"
+        path.mkdir()
+        (path / "keep.txt").write_bytes(b"retain this file")
+        before = self._snapshot()
+        is_directory = IsADirectoryError(
+            errno.EISDIR, os.strerror(errno.EISDIR), str(path)
+        )
+
+        for args, diagnostic in (
+            (("show", "blocked"), f"sessions: no session 'blocked' in {self.store}\n"),
+            (("send", "blocked", "hello"), "sessions: no session named 'blocked'\n"),
+            (
+                ("rm", "blocked"),
+                f"sessions: cannot delete session 'blocked': {is_directory}\n",
+            ),
+        ):
+            with self.subTest(args=args):
+                self.assertEqual(
+                    (self._run(*args), self._snapshot()), ((1, "", diagnostic), before)
+                )
+
+    def test_writable_orphaned_mailbox_is_only_removed_by_rm(self):
+        saved = self._saved()
+        mailbox = self.store / "orphan" / "mailbox"
+        mailbox.mkdir(parents=True)
+        (mailbox / "20260101T000000.000000-abcdef.msg").write_bytes(b"keep until rm")
+        before = self._snapshot()
+
+        for args, diagnostic in (
+            (("show", "orphan"), f"sessions: no session 'orphan' in {self.store}\n"),
+            (("send", "orphan", "hello"), "sessions: no session named 'orphan'\n"),
+        ):
+            with self.subTest(args=args):
+                self.assertEqual(
+                    (self._run(*args), self._snapshot()), ((1, "", diagnostic), before)
+                )
+
+        saved_name = f"{saved.id}.json"
+        self.assertEqual(
+            (self._run("rm", "orphan"), self._snapshot()),
+            ((0, "", "removed session 'orphan'.\n"), {saved_name: before[saved_name]}),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
