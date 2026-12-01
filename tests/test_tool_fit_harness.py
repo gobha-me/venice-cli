@@ -311,6 +311,24 @@ class TestToolFitHarness(unittest.TestCase):
         self.assertCountEqual([draft["key"] for draft in report["draft_issues"]], expected)
         self.assertCountEqual([file.stem for file in (path / "drafts").iterdir()], expected)
 
+    def test_code_example_in_issue_list_does_not_mask_live_gap_marker(self):
+        self.issues = [{
+            "title": "Find projects in the index",
+            "body": (
+                "An example of the issue marker format:\n\n"
+                "- ```markdown\n"
+                "  <!-- tool-fit-gap: archive-reader -->\n"
+                "  ```\n\n"
+                "<!-- tool-fit-gap: project-index -->\n"
+            ),
+        }]
+
+        path, report = self.read_report()
+
+        expected = ["archive-reader", "batch-image-export", "offline-preview"]
+        self.assertCountEqual([draft["key"] for draft in report["draft_issues"]], expected)
+        self.assertCountEqual([file.stem for file in (path / "drafts").iterdir()], expected)
+
     def test_indented_issue_markers_follow_markdown_code_boundary(self):
         for indent in range(5):
             with self.subTest(indent=indent):

@@ -79,6 +79,35 @@ class TestToolFitBudget(unittest.TestCase):
         self.assertIn("--max-spend", error)
         self.client.post_json.assert_not_called()
 
+    def test_explicit_model_uses_its_own_context_and_prices_for_the_cap(self):
+        self.client.get_json.return_value["data"].append({
+            "id": "selected-model",
+            "model_spec": {
+                "availableContextTokens": 40_000,
+                "capabilities": {"supportsFunctionCalling": True},
+                "pricing": {"input": {"usd": 5}, "output": {"usd": 25}},
+            },
+        })
+
+        # $0.25 covers the default model ($0.212992), but the selected model costs $0.3024.
+        status, output, error = self.invoke(
+            "--model", "selected-model", "--max-spend", "0.25", "--max-tokens", "4096",
+        )
+
+        self.assertNotEqual(status, 0)
+        self.assertEqual(output, "")
+        self.assertIn("--max-spend", error)
+        self.client.post_json.assert_not_called()
+
+        status, output, error = self.invoke(
+            "--model", "selected-model", "--max-spend", "0.3024", "--max-tokens", "4096",
+        )
+
+        self.assertEqual(status, 0, error)
+        self.client.post_json.assert_called_once()
+        self.assertEqual(self.client.post_json.call_args.args[1]["model"], "selected-model")
+        self.assertEqual(json.loads(output)["cost_upper_bound_usd"], 0.3024)
+
     def test_decimal_cap_below_bound_is_not_rounded_up(self):
         # This cap and the $0.212992 quote collapse to the same float.
         cap = "0.212991999999999999999"
