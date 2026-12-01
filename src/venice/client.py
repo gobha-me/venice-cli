@@ -17,7 +17,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Callable, Optional, Tuple, Union
 
-from . import __version__, _egress, _numeric, _redact, config
+from . import __version__, _deadline, _egress, _numeric, _redact, config
 
 
 VIDEO_DOWNLOAD_MAX_BYTES = 512 * 1024 * 1024
@@ -115,7 +115,7 @@ class VeniceClient:
             "Authorization", f"Bearer {self.api_key}"
         )
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+            with urllib.request.urlopen(req, timeout=_deadline.io_timeout(self.timeout)) as resp:
                 body = resp.read()
                 ctype = resp.headers.get("Content-Type", "")
                 status = getattr(resp, "status", 200)

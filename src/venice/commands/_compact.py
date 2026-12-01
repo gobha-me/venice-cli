@@ -50,6 +50,7 @@ import time
 from dataclasses import dataclass
 from typing import List, Optional, Tuple
 
+from .. import _deadline
 from . import _context_archive, _openai
 
 # Rough chars-per-token for English/code text. Deliberately conservative
@@ -499,12 +500,17 @@ def compact_messages(
     kwargs.setdefault("max_tokens", SUMMARY_MAX_TOKENS)
     _t0 = time.monotonic()
     try:
-        resp = oai.chat.completions.create(
+        resp = _deadline.completion(
+            oai,
             model=model,
             messages=build_summary_prompt(prefix),
             tool_choice="none",
             **kwargs,
         )
+    except _deadline.Stop:
+        if archive is not None:
+            archive.discard(staged)
+        raise
     except Exception:
         if archive is not None:
             archive.discard(staged)

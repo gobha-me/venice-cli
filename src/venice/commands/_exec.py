@@ -38,6 +38,8 @@ import shlex
 import subprocess
 from typing import Callable, List, Optional, Tuple
 
+from .. import _deadline
+
 # --------------------------------------------------------------------------- #
 # Limits + constants
 # --------------------------------------------------------------------------- #
@@ -196,7 +198,7 @@ def run_cmd(root: str, command, *, timeout=None, exec_timeout: int = DEFAULT_EXE
     try:
         proc = subprocess.run(
             ["/bin/sh", "-c", str(command)], cwd=root, capture_output=True,
-            text=True, timeout=t, env=_scrubbed_env(),
+            text=True, timeout=_deadline.io_timeout(t), env=_scrubbed_env(),
         )
     except subprocess.TimeoutExpired:
         return _err(f"command timed out after {t}s")
@@ -501,10 +503,11 @@ def _run_git(root: str, sub: str, args: List[str], *, exec_timeout: int) -> dict
         argv.extend(("--no-ext-diff", "--no-textconv"))
     argv.extend(args)
     try:
-        proc = subprocess.run(
-            argv, cwd=root, capture_output=True, text=True,
-            timeout=int(exec_timeout), env=_git_env(),
-        )
+        with _deadline.work():
+            proc = subprocess.run(
+                argv, cwd=root, capture_output=True, text=True,
+                timeout=_deadline.io_timeout(int(exec_timeout)), env=_git_env(),
+            )
     except FileNotFoundError:
         return _err("git is not installed")
     except subprocess.TimeoutExpired:

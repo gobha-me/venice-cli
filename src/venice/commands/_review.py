@@ -56,6 +56,7 @@ import threading
 import time
 from typing import Dict, List, Optional, Tuple
 
+from .. import _deadline
 from . import _agent, _code, _exec, _models, _openai
 from ._exec import (  # shared exec rails (#33): one gate for every git shell-out
     DEFAULT_EXEC_TIMEOUT,
@@ -591,7 +592,8 @@ def _retry_for_verdict(oai, model: str, report: str, base_kwargs: dict,
     # #128: this retry is intentionally a fresh one-shot, not a continuation of the
     # author or reviewer conversation, so it must not borrow either affinity identity.
     retry_kwargs = _openai.without_prompt_cache_key(base_kwargs)
-    resp = oai.chat.completions.create(
+    resp = _deadline.completion(
+        oai,
         model=model,
         messages=[
             {"role": "system", "content": _agent.REVIEW_SYSTEM},

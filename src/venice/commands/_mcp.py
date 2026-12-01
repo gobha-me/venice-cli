@@ -23,7 +23,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import List, Optional
 
-from .. import _numeric, _redact
+from .. import _deadline, _numeric, _redact
 from ..client import VeniceAPIError
 from . import (
     _audio, _browser, _index, _memory, _models, _openai, _queue, _shared,
@@ -762,7 +762,7 @@ def chat_tool(
     oai = _openai.build_openai(openai, client)
     kwargs = _chat._build_kwargs(ns, resolved, message.strip())
     try:
-        resp = oai.chat.completions.create(**kwargs)
+        resp = _deadline.completion(oai, **kwargs)
     except openai.OpenAIError as e:
         detail = _openai._safe_api_error(e, getattr(e, "status_code", None), getattr(client, "api_key", ""))
         return _err(f"chat: API error: {detail}", client=client)
@@ -906,7 +906,7 @@ def vision_tool(
 
     oai = _openai.build_openai(openai, client)
     try:
-        resp = oai.chat.completions.create(**kwargs)
+        resp = _deadline.completion(oai, **kwargs)
     except openai.OpenAIError as e:
         detail = _openai._safe_api_error(e, getattr(e, "status_code", None), getattr(client, "api_key", ""))
         return _err(f"vision: API error: {detail}", client=client)
