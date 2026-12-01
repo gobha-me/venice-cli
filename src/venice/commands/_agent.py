@@ -3400,6 +3400,19 @@ def _assistant_dict(msg) -> dict:
     return d
 
 
+def _refuse_tool_calls(messages: List[dict], assistant: dict) -> bool:
+    """Record a refusal for each call in a text-only turn and report if any were made."""
+    calls = assistant.get("tool_calls", ())
+    for call in calls:
+        messages.append({
+            "role": "tool",
+            "tool_call_id": call["id"],
+            "name": call["function"]["name"],
+            "content": "Tools are disabled for this turn. Respond in text only.",
+        })
+    return bool(calls)
+
+
 # --------------------------------------------------------------------------- #
 # Live progress (#54): a spinner while the model thinks + a line per tool call.
 # All output is stderr and TTY-gated, so piped/`--json`/test runs stay silent.
@@ -3772,6 +3785,7 @@ def run_loop(
     parallel: bool = False,
     final_emitter: Optional[Callable[[object], int]] = None,
     models: Optional[List[dict]] = None,
+    final_instruction: Optional[str] = None,
 ) -> int:
     """Drive the function-calling loop until the model stops (or the cap is hit).
 
@@ -3809,6 +3823,10 @@ def run_loop(
 
     `models` is the current text catalog used only for loop-owned contextual policy
     such as native vision. It never rides the model-facing tool schema.
+
+    `final_instruction` opts into keeping the normal tool choice on the forced
+    final request for cache reuse. The loop appends the instruction and refuses
+    any returned tool calls locally, without a second request after the cap.
     """
     oai_tools = to_openai_tools(tools)
     dispatch = dispatch_map(tools)
@@ -3838,6 +3856,8 @@ def run_loop(
     )
 
     def _force_final(reason: str) -> int:
+        if final_instruction is not None:
+            messages.append({"role": "user", "content": final_instruction})
         _compact.maybe_compact(
             oai, model, messages, budget, base_kwargs,
             on_compact=lambda b, a: _progress(
@@ -3860,7 +3880,7 @@ def run_loop(
                 model=model,
                 messages=messages,
                 tools=oai_tools,
-                tool_choice="none",
+                tool_choice="auto" if final_instruction is not None else "none",
                 **base_kwargs,
             )
         if budget is not None:
@@ -3872,7 +3892,12 @@ def run_loop(
             ledger.record(getattr(resp, "usage", None),
                           seconds=time.monotonic() - _t0)
         msg = resp.choices[0].message if getattr(resp, "choices", None) else None
-        messages.append(_assistant_dict(msg))
+        assistant = _assistant_dict(msg)
+        messages.append(assistant)
+        if final_instruction is not None and _refuse_tool_calls(messages, assistant):
+            print("code: the model called tools instead of giving a final answer",
+                  file=sys.stderr)
+            return 1
         return emit_final(resp)
 
     while True:
