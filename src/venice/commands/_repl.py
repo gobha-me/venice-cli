@@ -36,7 +36,7 @@ from pathlib import Path
 from typing import List, Optional
 
 from .. import config
-from . import _agent, _compact, _context_archive, _models, _persona, _session, _steer
+from . import _agent, _compact, _context_archive, _models, _openai, _persona, _session, _steer
 
 _PROMPT = "you> "
 _CONT_PROMPT = "... "  # continuation prompt for /paste block mode (#65)
@@ -320,14 +320,18 @@ def _compose_in_editor(initial: str = "") -> Optional[str]:
 # --------------------------------------------------------------------------- #
 # One turn
 # --------------------------------------------------------------------------- #
-def _stream_turn(oai, chat, model: str, messages: List[dict], gen_kwargs: dict):
+def _stream_turn(oai, chat, model: str, messages: List[dict], gen_kwargs: dict,
+                 *, ledger=None):
     """One streamed turn; returns (assistant_message, usage) for replay + budget."""
     kwargs = dict(gen_kwargs)
     kwargs["model"] = model
     kwargs["messages"] = messages
     kwargs["stream"] = True
     kwargs["stream_options"] = {"include_usage": True}
-    return chat._consume_stream_message_full(oai.chat.completions.create(**kwargs))
+    result, _ = _openai.metered_completion(
+        oai, ledger, consume=chat._consume_stream_message_full, **kwargs,
+    )
+    return result
 
 
 def _do_turn(oai, openai, chat, text, messages, gen_kwargs, state, args) -> None:
@@ -417,7 +421,8 @@ def _turn(oai, openai, chat, text, messages, gen_kwargs, state, args) -> bool:
     sess = state.get("session")
     sid = sess.id if sess is not None else None
     mark = len(messages)
-    messages.append({"role": "user", "content": text})
+    user_message = {"role": "user", "content": text}
+    messages.append(user_message)
     try:
         if state["tools_on"]:
             with _steer.pause_and_steer(sid, enabled=sys.stdin.isatty()) as steer_drain:
@@ -433,19 +438,18 @@ def _turn(oai, openai, chat, text, messages, gen_kwargs, state, args) -> bool:
                     models=state.get("models"),
                 )
         else:
-            _t0 = time.monotonic()
             reply_message, usage = _stream_turn(
-                oai, chat, state["model"], messages, gen_kwargs,
+                oai, chat, state["model"], messages, gen_kwargs, ledger=ledger,
             )
             if budget is not None:
                 budget.observe(usage, messages)
-            if ledger is not None:
-                # #99: `_stream_turn` drains the whole generator, so this window is
-                # time-to-LAST-token, not time-to-response like every other row. The
-                # difference is real -- do not compare a streamed row against a buffered
-                # one and conclude the provider got slower.
-                ledger.record(usage, seconds=time.monotonic() - _t0)
             messages.append(reply_message)
+    except _openai.SessionSpendLimit as e:
+        print(f"(turn stopped: {e})", file=sys.stderr)
+        if messages and messages[-1] is user_message:
+            messages.pop()
+            return False
+        return True
     except KeyboardInterrupt:
         # Ctrl-C aborts just this turn -- roll it back and keep the session. With #79's
         # attached steering this is the *second* Ctrl+C (or Ctrl+C at the steer prompt);
@@ -649,6 +653,9 @@ def _dispatch_slash(line, messages, state, args, models, oai=None, gen_kwargs=No
                     f"(/compact recovery: {reason})", file=sys.stderr,
                 ),
             )
+        except _openai.SessionSpendLimit as e:
+            print(f"(/compact refused: {e})", file=sys.stderr)
+            return "continue"
         finally:
             if ledger is not None and summary_model != state["model"]:
                 ledger.bind_model(state["model"], models)

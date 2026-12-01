@@ -836,6 +836,7 @@ def vision_tool(
     max_tokens: Optional[int] = None,
     mode: Optional[str] = None,
     path_authority=None,
+    complete=None,
 ) -> dict:
     """Describe/inspect an image via a delegated multimodal completion.
 
@@ -904,9 +905,15 @@ def vision_tool(
     if max_tokens is not None:
         kwargs["max_tokens"] = int(max_tokens)
 
-    oai = _openai.build_openai(openai, client)
+    sdk_options = {"max_retries": 0} if complete is not None else {}
+    oai = _openai.build_openai(openai, client, **sdk_options)
     try:
-        resp = oai.chat.completions.create(**kwargs)
+        if complete is None:
+            resp = oai.chat.completions.create(**kwargs)
+        else:
+            resp = complete(oai, models, **kwargs)
+    except _openai.SessionSpendLimit as e:
+        return _err(f"vision: {e}", client=client)
     except openai.OpenAIError as e:
         detail = _openai._safe_api_error(e, getattr(e, "status_code", None), getattr(client, "api_key", ""))
         return _err(f"vision: API error: {detail}", client=client)

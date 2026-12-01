@@ -97,6 +97,7 @@ class _ToolRuntime:
 
     model: str
     models: Optional[List[dict]] = None
+    ledger: Optional[CostLedger] = None
 
 
 @dataclass(frozen=True)
@@ -463,10 +464,17 @@ class CostLedger:
 
     def __init__(self, max_spend: Optional[float] = None,
                  max_tokens: Optional[int] = None, *, mirror=None,
-                 cache_guard: str = "off", model_id=None, models=None):
+                 cache_guard: str = "off", model_id=None, models=None,
+                 project_spend: bool = False):
         # A non-positive cap means "uncapped" (mirrors --max-tool-calls 0).
         cap = _numeric.finite_float(max_spend) if max_spend is not None else None
         self.max_spend = cap if (cap is not None and cap > 0) else None
+        self._spend_owner = (
+            self if project_spend and self.max_spend is not None
+            else mirror[0]._spend_owner if mirror is not None else None
+        )
+        self._spend_lock = threading.Lock()
+        self._reserved_spend: Dict[object, float] = {}
         # #52: an orthogonal cumulative *token* ceiling (prompt+completion), used by
         # per-subagent runs (`--subagent-max-tokens`). Same non-positive->None rule.
         tcap = int(max_tokens) if max_tokens is not None else None
@@ -1378,6 +1386,87 @@ class CostLedger:
             self.invalid_pricing or self.billed_total() >= self.max_spend
         )
 
+    @property
+    def projects_spend(self) -> bool:
+        return self._spend_owner is not None
+
+    def complete_vision(self, oai, models, **kwargs):
+        ledger = subagent_ledger(
+            models, kwargs["model"], mirror=(self._spend_owner, "vision"),
+        )
+        response, _ = _openai.metered_completion(oai, ledger, **kwargs)
+        return response
+
+    @contextlib.contextmanager
+    def reserve_completion(self, kwargs):
+        """Reserve at full catalog rates until the provider reports actual usage."""
+        owner = self._spend_owner
+        if owner is None:
+            yield kwargs, self.record
+            return
+        if self.invalid_pricing or self._in is None or self._out is None:
+            raise _openai.SessionSpendLimit(
+                "--session-max-spend requires valid input and output pricing"
+            )
+
+        request = dict(kwargs)
+        output_tokens = request.setdefault("max_tokens", 4096)
+        if type(output_tokens) is not int or output_tokens <= 0:
+            raise _openai.SessionSpendLimit(
+                "--session-max-spend requires a positive completion token limit"
+            )
+        messages = request["messages"]
+        extra = request.get("extra_body") or {}
+        search = (extra.get("venice_parameters") or {}).get("enable_web_search")
+        multimodal = any(
+            isinstance(message.get("content"), list)
+            and any(part.get("type") != "text" for part in message["content"])
+            for message in messages
+        )
+        spec = _model_spec(self._models, request["model"])
+        context_tokens = _as_int(spec.get("availableContextTokens"))
+        if multimodal or search in ("on", "auto"):
+            if not context_tokens:
+                raise _openai.SessionSpendLimit(
+                    "--session-max-spend requires a catalog context limit for "
+                    "image or web search requests"
+                )
+            prompt_tokens = context_tokens
+        else:
+            # A byte per token for request text and tools, plus chat framing.
+            prompt_tokens = (
+                _compact.estimate_request_bytes(messages)
+                + _compact.estimate_request_bytes(request.get("tools") or [])
+                + 16 * len(messages) + 256
+            )
+            if context_tokens:
+                prompt_tokens = min(prompt_tokens, context_tokens)
+        input_rate = max(self._in, self._cache_in or 0.0, self._cache_write or 0.0)
+        projection = prompt_tokens * input_rate + output_tokens * self._out
+        reservation = object()
+        with owner._spend_lock:
+            spent = owner.billed_total() + sum(owner._reserved_spend.values())
+            if spent + projection > owner.max_spend:
+                raise _openai.SessionSpendLimit(
+                    f"next completion would exceed --session-max-spend "
+                    f"(${spent:.4f} committed + ${projection:.4f} projected, "
+                    f"cap ${owner.max_spend:.4f})"
+                )
+            owner._reserved_spend[reservation] = projection
+
+        def settle(usage, *, seconds, bucket):
+            with owner._spend_lock:
+                cost = self.record(usage, seconds=seconds, bucket=bucket)
+                reported = _usage_dict(usage) or {}
+                if all(type(reported.get(key)) is int and reported[key] >= 0
+                       for key in ("prompt_tokens", "completion_tokens")):
+                    del owner._reserved_spend[reservation]
+                return cost
+
+        # A failed request or a response missing usage may still have been billed.
+        # In that case the reservation remains committed for this process.
+        yield request, settle
+
     def over_tokens(self) -> bool:
         """True when cumulative prompt+completion tokens reached/exceeded the cap.
 
@@ -1975,18 +2064,22 @@ class CostLedger:
         return f" ({format_duration(total)} tools)"
 
 
-def _pricing_for(models, model_id):
-    """The catalog `model_spec.pricing` block for `model_id`, or None."""
+def _model_spec(models, model_id):
+    """The catalog model specification for `model_id`."""
     for m in models or []:
         if isinstance(m, dict) and m.get("id") == model_id:
             spec = m.get("model_spec")
             if isinstance(spec, dict):
-                return spec.get("pricing")
-    return None
+                return spec
+    return {}
+
+
+def _pricing_for(models, model_id):
+    return _model_spec(models, model_id).get("pricing")
 
 
 def _build_ledger(cap, models, model_id, *, max_tokens=None,
-                  mirror=None, cache_guard="off") -> CostLedger:
+                  mirror=None, cache_guard="off", project_spend=False) -> CostLedger:
     """A CostLedger bound to `model_id`'s catalog pricing (cap may be None).
 
     The ONLY caller of `bind_pricing`, deliberately: pricing a ledger is exactly
@@ -1996,6 +2089,7 @@ def _build_ledger(cap, models, model_id, *, max_tokens=None,
     return CostLedger(
         max_spend=cap, max_tokens=max_tokens, mirror=mirror,
         cache_guard=cache_guard, model_id=model_id, models=models,
+        project_spend=project_spend,
     )
 
 
@@ -2015,7 +2109,7 @@ def ledger_from_args(args, models, model_id) -> Optional[CostLedger]:
     return _build_ledger(cap, models, model_id)
 
 
-def usage_ledger(args, models, model_id) -> CostLedger:
+def usage_ledger(args, models, model_id, *, project_spend=False) -> CostLedger:
     """An always-on session ledger for the REPL's `/usage` + `/cost` (#75).
 
     Unlike :func:`ledger_from_args` (None unless the session is spend-capped),
@@ -2026,6 +2120,7 @@ def usage_ledger(args, models, model_id) -> CostLedger:
     return _build_ledger(
         getattr(args, "session_max_spend", None), models, model_id,
         cache_guard=getattr(args, "cache_guard", None) or "off",
+        project_spend=project_spend,
     )
 
 
@@ -2047,8 +2142,8 @@ def subagent_ledger(models, model_id, *, max_tokens=None,
 
     `max_tokens` is #52's per-worker ceiling and still meters this ledger's OWN
     main-loop counters, so `--subagent-max-tokens` is unchanged by the mirror.
-    Uncapped in USD (`cap=None`): the parent's `--session-max-spend` is the money gate,
-    and it now sees this spend through the bucket.
+    The child does not have its own USD cap. When the parent projects spend,
+    the child reserves against that same cap at its own catalog rates.
     """
     return _build_ledger(None, models, model_id, max_tokens=max_tokens, mirror=mirror)
 
@@ -2117,8 +2212,9 @@ def run_web_search(oai, model: str, query: str, *, mode: str = "on",
     query = (query or "").strip()
     if not query:
         return {"status": "error", "message": "web_search requires a non-empty 'query'"}
-    _t0 = time.monotonic()  # #99: this ledger is a throwaway, but a documented exception
-    resp = oai.chat.completions.create(  # costs more to reason about than the one line
+    led = subagent_ledger(models, model, mirror=mirror)
+    resp, cost = _openai.metered_completion(
+        oai, led,
         model=model,
         messages=[{"role": "user", "content": query}],
         extra_body={
@@ -2137,8 +2233,6 @@ def run_web_search(oai, model: str, query: str, *, mode: str = "on",
     # with a parent) also banks the call into the parent's `web_search` bucket, which is
     # what finally puts these tokens on the books: pre-#117 only `cost_estimate_usd`
     # survived and every token count died here.
-    led = subagent_ledger(models, model, mirror=mirror)
-    cost = led.record(getattr(resp, "usage", None), seconds=time.monotonic() - _t0)
     # Best-effort: report None (unknown) -- not $0.00 -- when we can't estimate, i.e. the
     # model price is unknown OR the response carried no usage tokens. A billed feature that
     # reports 0.0 reads as "free", which is worse than an honest "unknown".
@@ -2903,7 +2997,7 @@ def select(categories=None, names=None, exclude=None) -> set:
 
 # Loop-controlled kwargs the model must never supply (stripped defensively).
 _CONTROLLED = (
-    "confirm", "max_spend", "output_dir", "path_authority", "download_url",
+    "confirm", "max_spend", "output_dir", "path_authority", "download_url", "complete",
 )
 
 
@@ -3238,6 +3332,9 @@ def builtin_tools(
                         (followup,),
                     )
 
+                if (isinstance(runtime, _ToolRuntime) and runtime.ledger is not None
+                        and runtime.ledger.projects_spend):
+                    controlled["complete"] = runtime.ledger.complete_vision
                 result = impl(client, **controlled, **values)
                 if isinstance(result, dict) and result.get("status") == "ok":
                     result = {**result, "mode": "delegate"}
@@ -3789,12 +3886,9 @@ def run_loop(
     verbatim). Compaction mutates `messages` in place and is best-effort: a
     failed summary call leaves the history alone.
 
-    `ledger` (issue #66) meters chat-completion spend: each turn's `usage` is
-    recorded against the session model's per-token rate, and once accumulated
-    cost reaches `ledger.max_spend` the loop stops starting new paid turns and
-    forces a final answer (the model wraps up with the history it has). The
-    gate is post-response (chat has no pre-call quote), so it bounds *further*
-    spend rather than preempting a turn already in flight.
+    `ledger` meters chat-completion spend from each response's usage. Code
+    sessions project spend before submitting each request, including a forced
+    final turn. Chat retains the accumulated-spend gate.
 
     `steer_drain` (issue #78) enables mid-run steering: a callable returning any
     queued steering messages (from the session's file mailbox). It's polled at the
@@ -3812,7 +3906,7 @@ def run_loop(
     """
     oai_tools = to_openai_tools(tools)
     dispatch = dispatch_map(tools)
-    runtime = _ToolRuntime(model=model, models=models)
+    runtime = _ToolRuntime(model=model, models=models, ledger=ledger)
     if budget is not None and budget.protected_system_messages is None:
         budget.protected_system_messages = _compact.leading_system_count(messages)
     calls_made = 0
@@ -3854,9 +3948,9 @@ def run_loop(
         if budget is not None and budget.hard_blocked:
             return 2
         print(reason, file=sys.stderr)
-        _t0 = time.monotonic()
         with _Spinner("finishing", enabled=show):
-            resp = oai.chat.completions.create(
+            resp, _ = _openai.metered_completion(
+                oai, ledger,
                 model=model,
                 messages=messages,
                 tools=oai_tools,
@@ -3865,12 +3959,6 @@ def run_loop(
             )
         if budget is not None:
             budget.observe(getattr(resp, "usage", None), messages)
-        if ledger is not None:
-            # #99: caller-stamped, like every other window in this file. NOT added to
-            # `elapsed_seconds` -- that is `record_turn`'s job at the command level, and
-            # stamping it here too would double-count the same wall time.
-            ledger.record(getattr(resp, "usage", None),
-                          seconds=time.monotonic() - _t0)
         msg = resp.choices[0].message if getattr(resp, "choices", None) else None
         messages.append(_assistant_dict(msg))
         return emit_final(resp)
@@ -3887,14 +3975,14 @@ def run_loop(
                     "content": "[steering message received mid-run]\n" + _steer,
                 })
         # Spend gate (#66): don't start a new paid turn once the cap is hit.
-        if ledger is not None and ledger.invalid_pricing:
+        if ledger is not None and ledger.invalid_pricing and not ledger.projects_spend:
             print(
                 "chat: model catalog contains invalid non-finite pricing; "
                 "refusing to start a paid turn",
                 file=sys.stderr,
             )
             return 2
-        if ledger is not None and ledger.over():
+        if ledger is not None and not ledger.projects_spend and ledger.over():
             return _force_final(
                 f"reached --session-max-spend ({ledger.summary()}); "
                 "requesting a final answer"
@@ -3926,9 +4014,9 @@ def run_loop(
             # transport-oversized. Do not follow a local refusal with the exact
             # request we already know is unsafe (the #241 HTTP 413 chain).
             return 2
-        _t0 = time.monotonic()
         with _Spinner("thinking", enabled=show):
-            resp = oai.chat.completions.create(
+            resp, _ = _openai.metered_completion(
+                oai, ledger,
                 model=model,
                 messages=messages,
                 tools=oai_tools,
@@ -3937,13 +4025,6 @@ def run_loop(
             )
         if budget is not None:
             budget.observe(getattr(resp, "usage", None), messages)
-        if ledger is not None:
-            # #99: see `_force_final` -- caller-stamped, and deliberately NOT folded into
-            # `elapsed_seconds`. Unlike the per-tool windows these are strictly serial on
-            # any one ledger (subagents each get their own), so their sum can never exceed
-            # wall and `_call_lines` needs no `[concurrent]` marker.
-            ledger.record(getattr(resp, "usage", None),
-                          seconds=time.monotonic() - _t0)
         cache_event = (
             ledger.cache_guard_event(model) if ledger is not None else None
         )

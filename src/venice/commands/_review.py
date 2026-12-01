@@ -53,7 +53,6 @@ import os
 import posixpath
 import re
 import threading
-import time
 from typing import Dict, List, Optional, Tuple
 
 from . import _agent, _code, _exec, _models, _openai
@@ -587,11 +586,11 @@ def _retry_for_verdict(oai, model: str, report: str, base_kwargs: dict,
     every run that needed a verdict re-prompt -- and it also escapes the token cap
     it is supposed to be bounded by.
     """
-    _t0 = time.monotonic()
     # #128: this retry is intentionally a fresh one-shot, not a continuation of the
     # author or reviewer conversation, so it must not borrow either affinity identity.
     retry_kwargs = _openai.without_prompt_cache_key(base_kwargs)
-    resp = oai.chat.completions.create(
+    resp, _ = _openai.metered_completion(
+        oai, ledger,
         model=model,
         messages=[
             {"role": "system", "content": _agent.REVIEW_SYSTEM},
@@ -600,8 +599,6 @@ def _retry_for_verdict(oai, model: str, report: str, base_kwargs: dict,
         ],
         **retry_kwargs,
     )
-    if ledger is not None:
-        ledger.record(getattr(resp, "usage", None), seconds=time.monotonic() - _t0)
     if getattr(resp, "choices", None):
         return resp.choices[0].message.content or ""
     return ""

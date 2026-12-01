@@ -46,7 +46,6 @@ Two behavioral notes:
 from __future__ import annotations
 
 import math
-import time
 from dataclasses import dataclass
 from typing import List, Optional, Tuple
 
@@ -497,14 +496,22 @@ def compact_messages(
     kwargs.pop("stream_options", None)
     kwargs.pop("tools", None)
     kwargs.setdefault("max_tokens", SUMMARY_MAX_TOKENS)
-    _t0 = time.monotonic()
     try:
-        resp = oai.chat.completions.create(
+        # Bill the summary in its own bucket even if its response is unusable.
+        resp, cost = _openai.metered_completion(
+            oai, ledger, bucket="compaction",
             model=model,
             messages=build_summary_prompt(prefix),
             tool_choice="none",
             **kwargs,
         )
+    except _openai.SessionSpendLimit as e:
+        if archive is not None:
+            archive.discard(staged)
+        if budget is None:
+            raise
+        budget.last_error = str(e)
+        return False
     except Exception:
         if archive is not None:
             archive.discard(staged)
@@ -514,22 +521,6 @@ def compact_messages(
         if budget is not None:
             budget.last_error = "summary request failed"
         return False  # compaction is best-effort; the run continues un-compacted
-    # #101: billed on API SUCCESS, not on compaction success -- note this sits ABOVE the
-    # empty-summary return below. The call has completed and the tokens are spent
-    # whether or not the summary that comes back is usable; a compaction that achieved
-    # nothing is precisely the one an operator needs to see the price of.
-    #
-    # `bucket=` keeps it out of the main-loop counters and out of the per-call trace:
-    # this is a FRESH prefix (system + a flattened transcript), so it reads ~0% cached
-    # every time and would fabricate a cache cliff in the one artifact that exists to
-    # detect real ones.
-    cost = 0.0
-    if ledger is not None:
-        cost = ledger.record(
-            getattr(resp, "usage", None),
-            seconds=time.monotonic() - _t0,
-            bucket="compaction",
-        )
     summary = ""
     if getattr(resp, "choices", None):
         summary = (resp.choices[0].message.content or "").strip()

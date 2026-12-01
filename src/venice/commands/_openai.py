@@ -13,9 +13,11 @@ catalog, so the missing-SDK path never touches the network.
 """
 from __future__ import annotations
 
+from contextlib import nullcontext
 import os
 import re
 import sys
+import time
 from typing import Optional
 
 from .. import _redact
@@ -25,6 +27,29 @@ _PROMPT_CACHE_KEY = "prompt_cache_key"
 _HTTP_TITLES = {
     413: "Request Entity Too Large",
 }
+
+
+class SessionSpendLimit(Exception):
+    """A completion was refused before sending it to the API."""
+
+
+def metered_completion(oai, ledger, *, bucket=None, consume=None, **kwargs):
+    """Send a completion and record its usage before releasing its reservation."""
+    if ledger is None:
+        response = oai.chat.completions.create(**kwargs)
+        return (consume(response) if consume is not None else response), 0.0
+    reserve = getattr(ledger, "reserve_completion", None)
+    reservation = reserve(kwargs) if reserve is not None else nullcontext((kwargs, ledger.record))
+    with reservation as (request, settle):
+        started = time.monotonic()
+        response = oai.chat.completions.create(**request)
+        if consume is None:
+            usage = getattr(response, "usage", None)
+        else:
+            response = consume(response)
+            _, usage = response
+        cost = settle(usage, seconds=time.monotonic() - started, bucket=bucket)
+    return response, cost
 
 
 def _safe_api_error(error, status, *secrets: str) -> str:
@@ -105,7 +130,8 @@ def import_openai(label: str):
     return openai
 
 
-def build_openai(module, client=None, *, base_url=None, api_key=None, verify=None):
+def build_openai(module, client=None, *, base_url=None, api_key=None, verify=None,
+                 max_retries=None):
     """Build an SDK client pointed at Venice, borrowing the lean client's auth.
 
     When `base_url` is given (an alternate OpenAI-compatible backend, e.g. a
@@ -122,6 +148,8 @@ def build_openai(module, client=None, *, base_url=None, api_key=None, verify=Non
     right after; don't copy this into a long-lived caller without closing it.
     """
     extra = {}
+    if max_retries is not None:
+        extra["max_retries"] = max_retries
     if verify is not None:
         extra["http_client"] = module.DefaultHttpxClient(verify=verify)
     if base_url is not None:

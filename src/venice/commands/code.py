@@ -412,9 +412,10 @@ def register(subparsers) -> None:
     grp.add_argument(
         "--session-max-spend", type=_numeric.finite_float, default=None, metavar="USD",
         dest="session_max_spend",
-        help="Cap total chat-completion spend for this run (#66): meters the "
-        "model's calls from server token usage and stops starting new turns at "
-        "the cap. Distinct from --max-spend (the per-call asset-tool cap).",
+        help="Cap chat-completion spend for this run. Checks each request at full "
+        "catalog rates before sending and meters reported usage. Uses a 4096-token "
+        "reply limit when --max-tokens is omitted. Distinct from --max-spend "
+        "(the per-call asset-tool cap).",
     )
     grp.add_argument(
         "--cache-guard", choices=_agent.CACHE_GUARD_CHOICES, default=None,
@@ -586,16 +587,11 @@ def _no_tool_turn(oai, model, messages, gen_kwargs, oai_tools, *, ledger=None) -
     carry the whole transcript as prompt, which makes them among the largest calls
     in a run -- a reported cost that skipped them would understate it badly.
     """
-    _t0 = time.monotonic()
-    resp = oai.chat.completions.create(
+    resp, _ = _openai.metered_completion(
+        oai, ledger,
         model=model, messages=messages, tools=oai_tools, tool_choice="none",
         **gen_kwargs,
     )
-    if ledger is not None:
-        # #99: the highest-value bracket in the change. These turns carry the whole
-        # transcript (see above), so they are the largest rows in the trace -- a trace
-        # whose biggest calls read `n/a` would be worse than no trace at all.
-        ledger.record(getattr(resp, "usage", None), seconds=time.monotonic() - _t0)
     msg = resp.choices[0].message if getattr(resp, "choices", None) else None
     return _agent._assistant_dict(msg)
 
@@ -851,7 +847,11 @@ def _run(args) -> int:
     decorrelated = auxiliary["review_decorrelated"]
     web_search_model = auxiliary["web_search_model"]
 
-    oai = _openai.build_openai(openai, client)
+    # An SDK retry can resubmit a request whose first attempt was already billed.
+    sdk_options = (
+        {"max_retries": 0} if (getattr(args, "session_max_spend", None) or 0) > 0 else {}
+    )
+    oai = _openai.build_openai(openai, client, **sdk_options)
     doc = userconfig.load_config()  # #58 tool defaults + #33 shell policy
     pol = userconfig.shell_policy(doc)
     shell_allow = list(pol["allow"]) + list(getattr(args, "shell_allow", None) or [])
@@ -918,7 +918,7 @@ def _run(args) -> int:
     # every rail's spend with no error and no failing assertion. `_finish`'s
     # already-stamped guard also assumes this ledger reaches `_run_oneshot` un-restored
     # (see its docstring) -- true here, since only the REPL restores, on its own path.
-    ledger = _agent.usage_ledger(args, models, model)
+    ledger = _agent.usage_ledger(args, models, model, project_spend=True)
     # #77: opt-in web-discovery rail. Built once (root-independent) and shared between the
     # parent tool list and the scout's read-only inner set (a "docs scout"); workers never
     # get it (category "web" is in no spawn role). `models` is in scope from the guard above.
@@ -1036,7 +1036,7 @@ def _run_oneshot(args, oai, openai, model, tools, system, gen_kwargs, root, task
     # it in. Building a second one here would leave every rail mirroring into an orphan.
     # The fallback keeps this function callable on its own, as the tests do.
     if ledger is None:
-        ledger = _agent.usage_ledger(args, models, model)
+        ledger = _agent.usage_ledger(args, models, model, project_spend=True)
     t0 = time.monotonic()   # #81: the whole run is the window; see `_finish`
     human = [0.0]           # seconds spent waiting on *you* at a prompt, excluded
 
@@ -1064,6 +1064,13 @@ def _run_oneshot(args, oai, openai, model, tools, system, gen_kwargs, root, task
                 plan_message = _no_tool_turn(oai, model, messages, gen_kwargs,
                                              oai_tools, ledger=ledger)
                 plan_text = plan_message.get("content") or ""
+            except _openai.SessionSpendLimit as e:
+                print(f"code: plan stopped: {e}", file=sys.stderr)
+                _finish(ledger, t0, human, json_out=args.json)
+                if args.plan_only and args.json:
+                    _emit_plan_only(args, root, task, None, usage=ledger.to_dict(),
+                                    resolved_models=resolved_models)
+                return 2
             except openai.OpenAIError as e:
                 _finish(ledger, t0, human, json_out=args.json)
                 return _openai.status_to_exit(openai, e, "code")
@@ -1172,6 +1179,7 @@ def _run_oneshot(args, oai, openai, model, tools, system, gen_kwargs, root, task
     sid = active.id if active is not None else None
     steer_enabled = sys.stdin.isatty() and not args.json
     parallel = bool(getattr(args, "parallel", None))  # #52: concurrent subagent dispatch
+    stop_for_spend = False
     try:
         with _steer.pause_and_steer(sid, enabled=steer_enabled) as steer_drain:
             if args.json:
@@ -1190,6 +1198,10 @@ def _run_oneshot(args, oai, openai, model, tools, system, gen_kwargs, root, task
                     budget=budget, ledger=ledger, steer_drain=steer_drain,
                     parallel=parallel, models=models,
                 )
+    except _openai.SessionSpendLimit as e:
+        print(f"code: execution stopped: {e}", file=sys.stderr)
+        stop_for_spend = True
+        loop_rc = 0  # Save the partial session and print its usage below.
     except openai.OpenAIError as e:
         _finish(ledger, t0, human, json_out=args.json)
         return _openai.status_to_exit(openai, e, "code")
@@ -1228,9 +1240,11 @@ def _run_oneshot(args, oai, openai, model, tools, system, gen_kwargs, root, task
         return loop_rc
 
     # --- Acceptance check ---
-    verdict = None          # None = skipped; else 'pass' | 'fail' | 'unknown'
+    verdict = None          # None when acceptance was disabled by the caller
     report = None
-    if not args.no_verify and not args.no_plan:
+    if stop_for_spend and not args.no_verify and not args.no_plan:
+        verdict = "skipped"
+    elif not args.no_verify and not args.no_plan:
         messages.append({"role": "user", "content": _VERIFY_MSG})
         try:
             report_message = _no_tool_turn(oai, model, messages, gen_kwargs, oai_tools,
@@ -1246,11 +1260,16 @@ def _run_oneshot(args, oai, openai, model, tools, system, gen_kwargs, root, task
                 retry = retry_message.get("content") or ""
                 report = f"{report}\n{retry}" if report else retry
                 parsed = _parse_verdict(retry)
+        except _openai.SessionSpendLimit as e:
+            messages.pop()  # The last instruction was never sent.
+            verdict = "skipped"
+            print(f"code: acceptance check skipped: {e}", file=sys.stderr)
         except openai.OpenAIError as e:
             _finish(ledger, t0, human, json_out=args.json)
             return _openai.status_to_exit(openai, e, "code")
-        verdict = parsed or "unknown"
-        if not args.json:
+        else:
+            verdict = parsed or "unknown"
+        if report is not None and not args.json:
             print("\n=== Acceptance check ===", file=sys.stderr)
             print(report, file=sys.stderr)
         if verdict == "unknown":
@@ -1295,12 +1314,14 @@ def _run_oneshot(args, oai, openai, model, tools, system, gen_kwargs, root, task
             # `to_dict()` (e.g. #100's `cache_hit_percent`) appears on all four.
             "usage": ledger.to_dict(),
         }
-        if report is not None:
+        if verdict is not None:
             envelope["acceptance"] = {
-                "verdict": verdict,                                    # pass|fail|unknown
-                "passed": {"pass": True, "fail": False}.get(verdict),  # None when unknown
+                "verdict": verdict,
+                "passed": {"pass": True, "fail": False}.get(verdict),
                 "report": report,
             }
+            if verdict == "skipped":
+                envelope["acceptance"]["reason"] = "session_max_spend"
         if dispatches is not None:  # #52 planner slice: the rollup, structurally --
             # callers get it even if the model skipped the venice_merge call.
             envelope["planner"] = _code.merge_summary(dispatches)
@@ -1309,4 +1330,6 @@ def _run_oneshot(args, oai, openai, model, tools, system, gen_kwargs, root, task
         json.dump(envelope, sys.stdout, indent=2, default=str, allow_nan=False)
         sys.stdout.write("\n")
 
-    return {None: 0, "pass": 0, "fail": 1, "unknown": 10}[verdict]
+    if stop_for_spend:
+        return 2
+    return {None: 0, "pass": 0, "fail": 1, "unknown": 10, "skipped": 0}[verdict]
