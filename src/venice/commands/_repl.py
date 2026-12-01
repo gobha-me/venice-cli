@@ -35,7 +35,7 @@ import time
 from pathlib import Path
 from typing import List, Optional
 
-from .. import config
+from .. import _deadline, config
 from . import _agent, _compact, _context_archive, _models, _persona, _session, _steer
 
 _PROMPT = "you> "
@@ -434,9 +434,10 @@ def _turn(oai, openai, chat, text, messages, gen_kwargs, state, args) -> bool:
                 )
         else:
             _t0 = time.monotonic()
-            reply_message, usage = _stream_turn(
-                oai, chat, state["model"], messages, gen_kwargs,
-            )
+            with _deadline.work():
+                reply_message, usage = _stream_turn(
+                    oai, chat, state["model"], messages, gen_kwargs,
+                )
             if budget is not None:
                 budget.observe(usage, messages)
             if ledger is not None:
@@ -453,10 +454,15 @@ def _turn(oai, openai, chat, text, messages, gen_kwargs, state, args) -> bool:
         del messages[mark:]
         print("\n[turn aborted]", file=sys.stderr)
         return False
-    except openai.OpenAIError as e:
-        del messages[mark:]
-        chat._openai.status_to_exit(openai, e, "chat")  # prints; session survives
-        return False
+    except (_deadline.Stop, openai.OpenAIError) as e:
+        if _deadline.reason() is None:
+            del messages[mark:]
+            chat._openai.status_to_exit(openai, e, "chat")  # prints; session survives
+            return False
+        _agent.finish_stopped(
+            oai, openai, state["model"], messages, gen_kwargs, state["tools"],
+            budget=budget, ledger=ledger,
+        )
     return True
 
 
@@ -950,7 +956,8 @@ def run(args, oai, openai, client, models, model, initial=None, *,
 
             while True:
                 try:
-                    line = input(_PROMPT)
+                    with _deadline.work():
+                        line = input(_PROMPT)
                 except EOFError:
                     print(file=sys.stderr)  # newline after ^D
                     return 0
@@ -966,8 +973,9 @@ def run(args, oai, openai, client, models, model, initial=None, *,
                     # lacks `openai`/`chat`) so they can call _do_turn directly. (#65)
                     cmd, _, rest = line[1:].partition(" ")
                     if cmd.lower() in ("paste", "edit"):
-                        text = (_read_paste_block() if cmd.lower() == "paste"
-                                else _compose_in_editor(rest.strip()))
+                        with _deadline.work():
+                            text = (_read_paste_block() if cmd.lower() == "paste"
+                                    else _compose_in_editor(rest.strip()))
                         if text:
                             _do_turn(oai, openai, chat, text, messages, gen_kwargs,
                                      state, args)
@@ -978,6 +986,9 @@ def run(args, oai, openai, client, models, model, initial=None, *,
                         return 0
                     continue
                 _do_turn(oai, openai, chat, line, messages, gen_kwargs, state, args)
+        except _deadline.Stop:
+            print(f"\n{label}: stopped ({_deadline.reason()})", file=sys.stderr)
+            return 1
         except KeyboardInterrupt:
             # Whatever the inner clauses didn't already handle: a ^C inside the ^D
             # teardown, or during a slash-command's own API call. The per-turn abort
