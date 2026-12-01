@@ -505,6 +505,43 @@ class SessionsErrorTests(unittest.TestCase):
             ((0, "", "removed session 'orphan'.\n"), {saved_name: before[saved_name]}),
         )
 
+    def test_send_preserves_file_blocking_mailbox_creation(self):
+        saved = self._saved()
+        mailbox = self.store / saved.id / "mailbox"
+        mailbox.parent.mkdir()
+        mailbox.write_bytes(b"retain the file occupying the mailbox path")
+        before = self._snapshot()
+        collision = FileExistsError(
+            errno.EEXIST, os.strerror(errno.EEXIST), str(mailbox)
+        )
+
+        self.assertEqual(
+            (self._run("send", saved.id, "hello"), self._snapshot()),
+            ((1, "", f"sessions: could not queue message: {collision}\n"), before),
+        )
+
+    def test_rm_corrupt_session_removes_its_mailbox_and_preserves_other_steers(self):
+        saved = self._saved()
+        other_mailbox = self.store / saved.id / "mailbox"
+        other_mailbox.mkdir(parents=True)
+        message_name = "20260101T000000.000000-abcdef.msg"
+        (other_mailbox / message_name).write_bytes(b"keep this queued")
+        expected = self._snapshot()
+
+        (self.store / "broken.json").write_bytes(b'{"unfinished":')
+        broken_mailbox = self.store / "broken" / "mailbox"
+        broken_mailbox.mkdir(parents=True)
+        (broken_mailbox / message_name).write_bytes(b"remove this with the session")
+
+        self.assertEqual(
+            (self._run("rm", "broken"), self._snapshot()),
+            ((0, "", "removed session 'broken'.\n"), expected),
+        )
+        self.assertEqual(
+            (self._run("rm", "broken"), self._snapshot()),
+            ((1, "", "sessions: no session named 'broken'\n"), expected),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
