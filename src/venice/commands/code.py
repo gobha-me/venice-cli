@@ -39,7 +39,7 @@ import sys
 import time
 from typing import List, Optional
 
-from .. import _numeric, auth, config, userconfig
+from .. import _deadline, _numeric, auth, config, userconfig
 from ..client import build_client_from_auth
 from . import (
     _agent,
@@ -417,6 +417,11 @@ def register(subparsers) -> None:
         "the cap. Distinct from --max-spend (the per-call asset-tool cap).",
     )
     grp.add_argument(
+        "--deadline", type=_deadline.seconds, default=None, metavar="SECONDS",
+        help="Limit elapsed wall time, reserving time to summarize completed work. "
+        "Config: defaults.code.deadline.",
+    )
+    grp.add_argument(
         "--cache-guard", choices=_agent.CACHE_GUARD_CHOICES, default=None,
         dest="cache_guard",
         help="React when a cache-priced model explicitly reports 0 cached tokens "
@@ -587,8 +592,8 @@ def _no_tool_turn(oai, model, messages, gen_kwargs, oai_tools, *, ledger=None) -
     in a run -- a reported cost that skipped them would understate it badly.
     """
     _t0 = time.monotonic()
-    resp = oai.chat.completions.create(
-        model=model, messages=messages, tools=oai_tools, tool_choice="none",
+    resp = _deadline.completion(
+        oai, model=model, messages=messages, tools=oai_tools, tool_choice="none",
         **gen_kwargs,
     )
     if ledger is not None:
@@ -786,6 +791,7 @@ def _show_plan(plan_text) -> None:
 # Entry point
 # --------------------------------------------------------------------------- #
 def _run(args) -> int:
+    started = time.monotonic()
     # Resolve a resumed session (#47) BEFORE apply_defaults so restored settings
     # outrank config defaults (both fill None dests; the session runs first).
     try:
@@ -796,6 +802,26 @@ def _run(args) -> int:
     _session.apply_to_args(args, session, "code")
     userconfig.apply_defaults(args, "code")
     userconfig.apply_literals(args, cache_guard="warn", compact_loss_policy="evidence")
+    with _deadline.session(started, getattr(args, "deadline", None)):
+        try:
+            return _run_session(args, session)
+        except _deadline.Stop:
+            stopped = _deadline.reason()
+            final = f"Session stopped ({stopped}) before the model was ready."
+            if args.json:
+                ledger = _agent.usage_ledger(args, [], "")
+                ledger.record_turn(time.monotonic() - started)
+                print(json.dumps({
+                    "root": None, "task": getattr(args, "task", None),
+                    "plan": None, "mode": None, "resolved_models": {},
+                    "final": final, "stopped": stopped, "usage": ledger.to_dict(),
+                }, allow_nan=False))
+            else:
+                print(f"code: {final}", file=sys.stderr)
+            return 1
+
+
+def _run_session(args, session) -> int:
     archive = _context_archive.ContextArchive.from_envelope(
         session.context_archive if session is not None else None,
         source_dir=(session.context_archive_source if session is not None else None),
@@ -811,7 +837,8 @@ def _run(args) -> int:
         print(f"code: not a directory: {root}", file=sys.stderr)
         return 2
 
-    task = _resolve_task(args)
+    with _deadline.work():
+        task = _resolve_task(args)
     interactive = _agent.wants_interactive(args, task)
     if not interactive and not task:
         print("code: no task (pass an argument or pipe stdin)", file=sys.stderr)
@@ -826,7 +853,9 @@ def _run(args) -> int:
         print(str(e), file=sys.stderr)
         return 2
 
-    models = _models.catalog(client, "text")
+    with _deadline.work():
+        models = _models.catalog(client, "text")
+    _deadline.check()
     model, rc = _models.resolve_model(
         args.model, models, label="code", noun="text model",
         config_key="defaults.code.model",
@@ -1040,87 +1069,93 @@ def _run_oneshot(args, oai, openai, model, tools, system, gen_kwargs, root, task
     t0 = time.monotonic()   # #81: the whole run is the window; see `_finish`
     human = [0.0]           # seconds spent waiting on *you* at a prompt, excluded
 
-    if not args.no_plan:
-        # Decide the run mode from flags/TTY up front so the non-TTY fail-safe
-        # aborts *before* spending a plan turn (unless --plan-only, which only
-        # prints a read-only plan and is safe unattended).
-        mode_decision = _decide_mode(args)
-        if mode_decision == "abort_usage" and not args.plan_only:
-            print(
-                "code: refusing to run unattended without --auto "
-                "(or use --plan-only to just print the plan)",
-                file=sys.stderr,
-            )
-            return 2
-        while True:
-            # Keep the request that produced the plan in the durable transcript.  A
-            # temporary list here makes the assistant plan appear without the user
-            # instruction it answered and breaks exact-prefix reuse on every later
-            # request (including re-plans).
-            messages.append({"role": "user", "content": _PLAN_INSTRUCTION})
-            try:
-                # Inside the re-plan loop: each `edit` revision buys another plan turn,
-                # so recording per call (not once) is what makes the total honest.
-                plan_message = _no_tool_turn(oai, model, messages, gen_kwargs,
-                                             oai_tools, ledger=ledger)
-                plan_text = plan_message.get("content") or ""
-            except openai.OpenAIError as e:
-                _finish(ledger, t0, human, json_out=args.json)
-                return _openai.status_to_exit(openai, e, "code")
-            messages.append(plan_message)
-
-            if args.plan_only:
-                _finish(ledger, t0, human, json_out=args.json)
-                return _emit_plan_only(args, root, task, plan_text,
-                                       usage=ledger.to_dict(),
-                                       resolved_models=resolved_models)
-            if not args.json:
-                _show_plan(plan_text)
-
-            decision = mode_decision
-            if decision == "prompt":
-                # #81: the plan gate and the edit prompt are the operator thinking, not
-                # the CLI working. The ticket's metric is explicitly "how long it kept
-                # me waiting", so bank these pauses and subtract them in `_finish`.
-                with _human_pause(human):
-                    decision = _prompt_accept()
-            if decision == "edit":
+    try:
+        if not args.no_plan:
+            # Decide the run mode from flags/TTY up front so the non-TTY fail-safe
+            # aborts *before* spending a plan turn (unless --plan-only, which only
+            # prints a read-only plan and is safe unattended).
+            mode_decision = _decide_mode(args)
+            if mode_decision == "abort_usage" and not args.plan_only:
+                print(
+                    "code: refusing to run unattended without --auto "
+                    "(or use --plan-only to just print the plan)",
+                    file=sys.stderr,
+                )
+                return 2
+            while True:
+                # Keep the request that produced the plan in the durable transcript.  A
+                # temporary list here makes the assistant plan appear without the user
+                # instruction it answered and breaks exact-prefix reuse on every later
+                # request (including re-plans).
+                messages.append({"role": "user", "content": _PLAN_INSTRUCTION})
                 try:
-                    with _human_pause(human):
-                        fb = input("Describe the change to the plan (blank to cancel): ").strip()
-                except EOFError:
-                    fb = ""
-                if not fb:
-                    print("code: aborted", file=sys.stderr)
+                    # Inside the re-plan loop: each `edit` revision buys another plan turn,
+                    # so recording per call (not once) is what makes the total honest.
+                    plan_message = _no_tool_turn(oai, model, messages, gen_kwargs,
+                                                 oai_tools, ledger=ledger)
+                    plan_text = plan_message.get("content") or ""
+                except openai.OpenAIError as e:
+                    _deadline.check()
+                    _finish(ledger, t0, human, json_out=args.json)
+                    return _openai.status_to_exit(openai, e, "code")
+                messages.append(plan_message)
+                _deadline.check()
+
+                if args.plan_only:
+                    _finish(ledger, t0, human, json_out=args.json)
+                    return _emit_plan_only(args, root, task, plan_text,
+                                           usage=ledger.to_dict(),
+                                           resolved_models=resolved_models)
+                if not args.json:
+                    _show_plan(plan_text)
+
+                decision = mode_decision
+                if decision == "prompt":
+                    # #81: the plan gate and the edit prompt are the operator thinking, not
+                    # the CLI working. The ticket's metric is explicitly "how long it kept
+                    # me waiting", so bank these pauses and subtract them in `_finish`.
+                    with _human_pause(human), _deadline.work():
+                        decision = _prompt_accept()
+                if decision == "edit":
+                    try:
+                        with _human_pause(human), _deadline.work():
+                            fb = input("Describe the change to the plan (blank to cancel): ").strip()
+                    except EOFError:
+                        fb = ""
+                    if not fb:
+                        print("code: aborted", file=sys.stderr)
+                        _finish(ledger, t0, human, json_out=args.json)
+                        return 1
+                    messages.append({"role": "user", "content": "Revise the plan: " + fb})
+                    continue
+                if decision == "abort":
+                    print("code: plan not accepted; aborting", file=sys.stderr)
                     _finish(ledger, t0, human, json_out=args.json)
                     return 1
-                messages.append({"role": "user", "content": "Revise the plan: " + fb})
-                continue
+                mode = decision
+                break
+        else:
+            if args.plan_only:
+                print("code: --plan-only and --no-plan are mutually exclusive",
+                      file=sys.stderr)
+                return 2
+            decision = _decide_mode(args)
+            if decision == "prompt":
+                with _human_pause(human), _deadline.work():
+                    decision = _prompt_accept(no_plan=True)
             if decision == "abort":
-                print("code: plan not accepted; aborting", file=sys.stderr)
-                _finish(ledger, t0, human, json_out=args.json)
+                print("code: aborted", file=sys.stderr)
                 return 1
+            if decision == "abort_usage":
+                print("code: refusing to run unattended without --auto", file=sys.stderr)
+                return 2
             mode = decision
-            break
-    else:
-        if args.plan_only:
-            print("code: --plan-only and --no-plan are mutually exclusive",
-                  file=sys.stderr)
-            return 2
-        decision = _decide_mode(args)
-        if decision == "prompt":
-            with _human_pause(human):   # #81: your thinking, not the CLI's working
-                decision = _prompt_accept(no_plan=True)
-        if decision == "abort":
-            print("code: aborted", file=sys.stderr)
-            return 1
-        if decision == "abort_usage":
-            print("code: refusing to run unattended without --auto", file=sys.stderr)
-            return 2
-        mode = decision
+    except _deadline.Stop:
+        pass  # The execution checkpoint below will go straight to the final summary.
 
     # --- Execute ---
-    messages.append({"role": "user", "content": _PROCEED_MSG})
+    if _deadline.reason() is None:
+        messages.append({"role": "user", "content": _PROCEED_MSG})
     yes = mode == "auto"
     max_calls = (
         args.max_tool_calls if args.max_tool_calls is not None
@@ -1173,26 +1208,28 @@ def _run_oneshot(args, oai, openai, model, tools, system, gen_kwargs, root, task
     steer_enabled = sys.stdin.isatty() and not args.json
     parallel = bool(getattr(args, "parallel", None))  # #52: concurrent subagent dispatch
     try:
-        with _steer.pause_and_steer(sid, enabled=steer_enabled) as steer_drain:
-            if args.json:
-                with _capture_stdout() as buf:
+        with _capture_stdout() if args.json else contextlib.nullcontext() as buf:
+            try:
+                with _steer.pause_and_steer(sid, enabled=steer_enabled) as steer_drain:
+                    _deadline.check()
                     loop_rc = _agent.run_loop(
                         oai, model, messages, gen_kwargs, tools,
                         max_tool_calls=max_calls, yes=yes, json_out=False,
                         budget=budget, ledger=ledger, steer_drain=steer_drain,
                         parallel=parallel, models=models,
                     )
-                final_text = buf.getvalue().strip()
-            else:
-                loop_rc = _agent.run_loop(
-                    oai, model, messages, gen_kwargs, tools,
-                    max_tool_calls=max_calls, yes=yes, json_out=False,
-                    budget=budget, ledger=ledger, steer_drain=steer_drain,
-                    parallel=parallel, models=models,
+                    if loop_rc != 0:
+                        _deadline.check()
+            except (_deadline.Stop, openai.OpenAIError) as e:
+                if _deadline.reason() is None:
+                    _finish(ledger, t0, human, json_out=args.json)
+                    return _openai.status_to_exit(openai, e, "code")
+                loop_rc = _agent.finish_stopped(
+                    oai, openai, model, messages, gen_kwargs, tools,
+                    budget=budget, ledger=ledger,
                 )
-    except openai.OpenAIError as e:
-        _finish(ledger, t0, human, json_out=args.json)
-        return _openai.status_to_exit(openai, e, "code")
+        if buf is not None:
+            final_text = buf.getvalue().strip()
     except KeyboardInterrupt:
         # #79: abort (a 2nd Ctrl+C, or Ctrl+C at the steer prompt). Save the partial
         # transcript so the run stays inspectable/resumable -- side effects already ran --
@@ -1213,7 +1250,8 @@ def _run_oneshot(args, oai, openai, model, tools, system, gen_kwargs, root, task
                 pass
         return 130
 
-    if loop_rc != 0:
+    stopped = _deadline.reason()
+    if loop_rc != 0 and stopped is None:
         # In particular, byte-safety refusal returns 2 before any oversized
         # completion. Do not follow that local stop with the out-of-loop
         # acceptance request; persist the inspectable partial session instead.
@@ -1230,7 +1268,8 @@ def _run_oneshot(args, oai, openai, model, tools, system, gen_kwargs, root, task
     # --- Acceptance check ---
     verdict = None          # None = skipped; else 'pass' | 'fail' | 'unknown'
     report = None
-    if not args.no_verify and not args.no_plan:
+    if stopped is None and not args.no_verify and not args.no_plan:
+        verify_mark = len(messages)
         messages.append({"role": "user", "content": _VERIFY_MSG})
         try:
             report_message = _no_tool_turn(oai, model, messages, gen_kwargs, oai_tools,
@@ -1246,16 +1285,23 @@ def _run_oneshot(args, oai, openai, model, tools, system, gen_kwargs, root, task
                 retry = retry_message.get("content") or ""
                 report = f"{report}\n{retry}" if report else retry
                 parsed = _parse_verdict(retry)
-        except openai.OpenAIError as e:
-            _finish(ledger, t0, human, json_out=args.json)
-            return _openai.status_to_exit(openai, e, "code")
-        verdict = parsed or "unknown"
-        if not args.json:
-            print("\n=== Acceptance check ===", file=sys.stderr)
-            print(report, file=sys.stderr)
-        if verdict == "unknown":
-            print("code: could not parse an ACCEPTANCE verdict from the model "
-                  "(work may be complete) -- exiting 10", file=sys.stderr)
+        except (_deadline.Stop, openai.OpenAIError) as e:
+            stopped = _deadline.reason()
+            if stopped is None:
+                _finish(ledger, t0, human, json_out=args.json)
+                return _openai.status_to_exit(openai, e, "code")
+        stopped = _deadline.reason()
+        if stopped is not None:
+            del messages[verify_mark:]
+            report = None
+        else:
+            verdict = parsed or "unknown"
+            if not args.json:
+                print("\n=== Acceptance check ===", file=sys.stderr)
+                print(report, file=sys.stderr)
+            if verdict == "unknown":
+                print("code: could not parse an ACCEPTANCE verdict from the model "
+                      "(work may be complete) -- exiting 10", file=sys.stderr)
 
     # Mid-run steering (#78): a steer that landed after the loop exited (a final
     # turn with no tool calls, or a cap-forced final) was never drained. v1 does not
@@ -1271,12 +1317,10 @@ def _run_oneshot(args, oai, openai, model, tools, system, gen_kwargs, root, task
     # #81: stamp before the snapshot and before the envelope, so the persisted usage
     # and the --json surface both carry the run's wall-clock.
     _finish(ledger, t0, human, json_out=args.json)
+    usage = ledger.to_dict() if active is not None or args.json else None
     if active is not None:
-        if ledger is not None:
-            try:
-                active.usage = ledger.to_dict()
-            except Exception:
-                pass
+        active.usage = usage
+        active.context_archive = archive.to_envelope()
         try:
             _session.save(active)  # final transcript (+ usage) for `sessions`/`--resume`
         except OSError:
@@ -1293,8 +1337,10 @@ def _run_oneshot(args, oai, openai, model, tools, system, gen_kwargs, root, task
             # share that shape, not two -- `--plan-only --json` via `_emit_plan_only`
             # and the Ctrl+C session save are the other pair, so a key added to
             # `to_dict()` (e.g. #100's `cache_hit_percent`) appears on all four.
-            "usage": ledger.to_dict(),
+            "usage": usage,
         }
+        if stopped is not None:
+            envelope["stopped"] = stopped
         if report is not None:
             envelope["acceptance"] = {
                 "verdict": verdict,                                    # pass|fail|unknown
@@ -1309,4 +1355,6 @@ def _run_oneshot(args, oai, openai, model, tools, system, gen_kwargs, root, task
         json.dump(envelope, sys.stdout, indent=2, default=str, allow_nan=False)
         sys.stdout.write("\n")
 
+    if stopped is not None:
+        return min(loop_rc, 1)
     return {None: 0, "pass": 0, "fail": 1, "unknown": 10}[verdict]
