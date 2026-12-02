@@ -410,6 +410,28 @@ class TestToolFitChat(unittest.TestCase):
         self.assertEqual(out, "")
         self.assertIn("complete text answer", err)
 
+    def test_tool_call_finish_reason_cannot_pass_as_an_assessment(self):
+        for finish_reason, call_field in (
+            ("tool_calls", {}),
+            ("function_call", {
+                "function_call": {"name": "docs_find", "arguments": '{"query":"onboarding"}'},
+            }),
+        ):
+            with self.subTest(finish_reason=finish_reason):
+                self.client.post_json.reset_mock()
+                self.client.post_json.return_value["choices"] = [{
+                    "message": {"content": ASSESSMENT, **call_field},
+                    "finish_reason": finish_reason,
+                }]
+
+                rc, out, err = self.run_probe("--mcp", "docs")
+
+                self.client.post_json.assert_called_once()
+                self.mcp_invoke.assert_not_called()
+                self.assertNotEqual(rc, 0)
+                self.assertEqual(out, "")
+                self.assertIn("complete text answer", err)
+
     def test_rejects_truncated_filtered_blank_or_missing_assessment(self):
         for choices in (
             [{"message": {"content": ASSESSMENT}, "finish_reason": "length"}],
@@ -457,6 +479,17 @@ class TestToolFitChat(unittest.TestCase):
         self.assertNotEqual(rc, 0)
         self.assertEqual(out, "")
         self.assertIn("function calling", err)
+
+    def test_missing_sdk_stops_before_authentication_or_mcp_attachment(self):
+        with mock.patch.object(chat._openai, "import_openai", return_value=None):
+            rc, out, _ = self.run_probe("--mcp", "docs")
+
+        self.assertNotEqual(rc, 0)
+        self.assertEqual(out, "")
+        self.build_client.assert_not_called()
+        self.client.get_json.assert_not_called()
+        self.attach.assert_not_called()
+        self.client.post_json.assert_not_called()
 
     def test_rejects_interactive_mode_and_empty_input_before_spending(self):
         for options, prompt in [(("--interactive",), "Assess tools."), ((), "  ")]:

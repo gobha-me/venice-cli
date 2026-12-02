@@ -291,6 +291,25 @@ class TestToolFitHarness(unittest.TestCase):
         self.assertCountEqual([draft["key"] for draft in report["draft_issues"]], expected)
         self.assertCountEqual([file.stem for file in (path / "drafts").iterdir()], expected)
 
+    def test_all_tracked_gaps_keep_assessments_without_creating_drafts(self):
+        self.issues = [
+            {"title": "Batch image export", "body": None},
+            {"title": "[Tool-Gap] Offline preview", "body": None},
+            {"title": "Archive and index improvements", "body": (
+                "<!-- tool-fit-gap: archive-reader -->\n\n"
+                "<!-- tool-fit-gap: project-index -->\n"
+            )},
+        ]
+
+        path, report = self.read_report()
+
+        self.assertEqual(report["draft_issues"], [])
+        self.assertCountEqual([file.name for file in path.iterdir()], ["report.json", "report.md"])
+        self.assertEqual(report["results"], [{**task, **self.answers[task["id"]]} for task in TASKS])
+        markdown = (path / "report.md").read_text(encoding="utf-8")
+        self.assertIn("`batch-image-export`", markdown)
+        self.assertIn("No new gaps to draft.", markdown)
+
     def test_only_live_issue_markers_suppress_drafts(self):
         self.issues = [{
             "title": "Access the archive",
