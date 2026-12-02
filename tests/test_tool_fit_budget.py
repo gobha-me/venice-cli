@@ -170,6 +170,25 @@ class TestToolFitBudget(unittest.TestCase):
         self.assertEqual(output, "")
         self.assertIn("--max-spend", error)
 
+    def test_catalog_bound_stays_conservative_beyond_decimal_precision(self):
+        self.spec["pricing"]["input"]["usd"] = "4.0000000000000000000000000001"
+
+        # The $0.212992 base cost has a positive $3.2768e-30 surcharge.
+        status, output, error = self.invoke("--max-spend", "0.212992", "--max-tokens", "4096")
+
+        self.assertEqual(status, 1, error)
+        self.assertEqual(output, "")
+        self.assertIn("exceeds --max-spend", error)
+        self.client.post_json.assert_not_called()
+
+        status, output, error = self.invoke(
+            "--max-spend", "0.2129920000000000000000000001", "--max-tokens", "4096",
+        )
+
+        self.assertEqual(status, 0, error)
+        self.assertEqual(json.loads(output)["final"], "assessment")
+        self.client.post_json.assert_called_once()
+
     def test_json_catalog_rate_preserves_the_exact_spend_boundary(self):
         client = VeniceClient("test-fake-key", base_url="https://venice.example.test")
         # Supply an unquoted number so the test includes decoding the catalog JSON.

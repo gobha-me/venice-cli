@@ -345,6 +345,21 @@ class TestToolFitHarness(unittest.TestCase):
                                  expect_draft)
                 self.assertEqual((path / "drafts" / "archive-reader.md").exists(), expect_draft)
 
+    def test_inline_issue_marker_deduplicates_but_inline_code_example_does_not(self):
+        self.issues = [{
+            "title": "Design archive access",
+            "body": (
+                "Track access to the archive. <!-- tool-fit-gap: archive-reader -->\n\n"
+                "A separate issue could use `<!-- tool-fit-gap: project-index -->`.\n"
+            ),
+        }]
+
+        path, report = self.read_report()
+
+        expected = ["batch-image-export", "offline-preview", "project-index"]
+        self.assertCountEqual([draft["key"] for draft in report["draft_issues"]], expected)
+        self.assertCountEqual([file.stem for file in (path / "drafts").iterdir()], expected)
+
     def test_unicode_line_separators_in_open_issues_do_not_break_deduplication(self):
         self.issues = [
             {"title": "Tool gap: batch\u0085image export", "body": None},

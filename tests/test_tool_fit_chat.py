@@ -312,6 +312,36 @@ class TestToolFitChat(unittest.TestCase):
         self.assertIn("read_file", available_root["venice code"])
         self.assertIn("venice_video", available_root["venice code"])
 
+    def test_planner_schemas_and_archive_follow_each_commands_settings(self):
+        planner_tools = {"venice_scout", "venice_spawn", "venice_merge", "memory_search", "task_list"}
+        archive = "venice_context_archive"
+        self.config["defaults"]["code"] = {"planner": False, "compact_loss_policy": "evidence"}
+
+        rc, out, err = self.run_probe("--no-mcp")
+
+        self.assertEqual(rc, 0, err)
+        inventory = json.loads(out)["tools_by_command"]
+        self.assertTrue(planner_tools.isdisjoint(inventory["venice code"]))
+        self.assertIn(archive, inventory["venice code"])
+        self.assertNotIn(archive, inventory["venice chat --tools"])
+
+        self.client.post_json.reset_mock()
+        self.config["defaults"]["code"] = {"planner": True, "compact_loss_policy": "aggressive"}
+        rc, out, err = self.run_probe("--no-mcp", "--compact-loss-policy", "evidence")
+
+        self.assertEqual(rc, 0, err)
+        self.client.post_json.assert_called_once()
+        inventory = json.loads(out)["tools_by_command"]
+        self.assertLessEqual(planner_tools, set(inventory["venice code"]))
+        self.assertTrue(planner_tools.isdisjoint(inventory["venice chat --tools"]))
+        self.assertIn(archive, inventory["venice chat --tools"])
+        self.assertNotIn(archive, inventory["venice code"])
+        payload = self.client.post_json.call_args.args[1]
+        self.assertCountEqual(
+            [row["function"]["name"] for row in payload["tools"]],
+            set(inventory["venice chat --tools"]) | set(inventory["venice code"]),
+        )
+
     def test_review_schema_requires_enabled_config_and_usable_reviewer(self):
         self.client.get_json.return_value["data"].extend([
             {"id": "review-model", "model_spec": {"capabilities": {"supportsFunctionCalling": True}}},
