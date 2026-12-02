@@ -601,6 +601,49 @@ class SessionsErrorTests(unittest.TestCase):
             ((1, "", f"sessions: cannot delete session 'broken': {denied}\n"), before),
         )
 
+    def test_send_by_id_rejects_nonfinite_session_json_and_preserves_queue(self):
+        saved = self._saved()
+        path = self.store / f"{saved.id}.json"
+        envelope = saved.to_envelope()
+        envelope["usage"] = {"total": float("nan")}
+        path.write_text(json.dumps(envelope, allow_nan=True), encoding="utf-8")
+        mailbox = self.store / saved.id / "mailbox"
+        mailbox.parent.mkdir(mode=0o700)
+        mailbox.mkdir(mode=0o700)
+        (mailbox / "20260101T000000.000000-abcdef.msg").write_bytes(b"keep this queued")
+        before = self._snapshot()
+        diagnostic = (
+            f"sessions: invalid session JSON in {path}: "
+            "non-finite JSON number 'NaN' is not permitted\n"
+        )
+
+        result = self._run("send", saved.id, "do not queue this")
+
+        with self.subTest(check="diagnostic"):
+            self.assertEqual(result, (1, "", diagnostic))
+        with self.subTest(check="store contents"):
+            self.assertEqual(self._snapshot(), before)
+
+    def test_send_by_id_reports_unreadable_session_without_creating_a_mailbox(self):
+        saved = self._saved()
+        path = self.store / f"{saved.id}.json"
+        before = self._snapshot()
+        original_mode = stat.S_IMODE(path.stat().st_mode)
+        path.chmod(0)
+        try:
+            self.assertFalse(os.access(path, os.R_OK), "fixture must really deny reads")
+            result = self._run("send", saved.id, "do not queue this")
+        finally:
+            path.chmod(original_mode)
+
+        denied = PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(path))
+        with self.subTest(check="diagnostic"):
+            self.assertEqual(
+                result, (1, "", f"sessions: cannot read session {path}: {denied}\n")
+            )
+        with self.subTest(check="store contents"):
+            self.assertEqual(self._snapshot(), before)
+
 
 if __name__ == "__main__":
     unittest.main()
