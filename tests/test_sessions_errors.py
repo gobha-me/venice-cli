@@ -542,6 +542,65 @@ class SessionsErrorTests(unittest.TestCase):
             ((1, "", "sessions: no session named 'broken'\n"), expected),
         )
 
+    def test_send_by_id_rejects_valid_json_with_invalid_session_shape(self):
+        self.store.mkdir()
+        for session_id, payload, diagnostic in (
+            ("array", b"[]", "session 'array' is malformed (expected an envelope)"),
+            (
+                "missing-role",
+                b'{"command":"code","messages":[{"content":"no role"}]}',
+                "transcript must be a JSON list of message objects",
+            ),
+        ):
+            with self.subTest(session_id=session_id):
+                (self.store / f"{session_id}.json").write_bytes(payload)
+                before = self._snapshot()
+                self.assertEqual(
+                    (self._run("send", session_id, "hello"), self._snapshot()),
+                    ((1, "", f"sessions: {diagnostic}\n"), before),
+                )
+
+    def test_send_by_id_uses_saved_session_when_caller_file_has_same_name(self):
+        saved = self._saved()
+        caller_file = Path(saved.id)
+        caller_file.write_bytes(b"[")
+        envelope = self.store / f"{saved.id}.json"
+        original_envelope = envelope.read_bytes()
+
+        result = self._run("send", saved.id, "queue for the saved session")
+        mailbox = self.store / saved.id / "mailbox"
+        entries = [(path.suffix, path.read_bytes()) for path in mailbox.glob("*")]
+        self.assertEqual(
+            (result, entries, caller_file.read_bytes(), envelope.read_bytes()),
+            (
+                (
+                    0,
+                    "",
+                    f"queued steering message for session {saved.id} (1 pending)\n",
+                ),
+                [(".msg", b"queue for the saved session")],
+                b"[",
+                original_envelope,
+            ),
+        )
+
+    def test_rm_read_only_store_preserves_corrupt_session_and_its_mailbox(self):
+        path = self.store / "broken.json"
+        mailbox = self.store / "broken" / "mailbox"
+        mailbox.mkdir(parents=True)
+        path.write_bytes(b'{"unfinished":')
+        (mailbox / "20260101T000000.000000-abcdef.msg").write_bytes(b"keep this queued")
+        before = self._snapshot()
+        original_mode = stat.S_IMODE(self.store.stat().st_mode)
+        self.store.chmod(0o555)
+        self.addCleanup(self.store.chmod, original_mode)
+
+        denied = PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(path))
+        self.assertEqual(
+            (self._run("rm", "broken"), self._snapshot()),
+            ((1, "", f"sessions: cannot delete session 'broken': {denied}\n"), before),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
