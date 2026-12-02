@@ -703,6 +703,45 @@ class SessionsErrorTests(unittest.TestCase):
         with self.subTest(check="store contents"):
             self.assertEqual(self._snapshot(), before)
 
+    def test_missing_send_and_rm_ignore_a_caller_transcript_with_the_same_name(self):
+        transcript = Path("absent")
+        payload = b'[{"role":"user","content":"keep this transcript"}]'
+        transcript.write_bytes(payload)
+
+        for args in (("send", "absent", "hello"), ("rm", "absent")):
+            with self.subTest(args=args):
+                self.assertEqual(
+                    (self._run(*args), self._snapshot(), transcript.read_bytes()),
+                    ((1, "", "sessions: no session named 'absent'\n"), None, payload),
+                )
+
+    def test_corrupt_session_with_a_non_string_message_role(self):
+        self.store.mkdir()
+        path = self.store / "broken.json"
+        path.write_text(
+            json.dumps(
+                {"command": "code", "messages": [{"role": ["user"], "content": "hi"}]}
+            ),
+            encoding="utf-8",
+        )
+        invalid_transcript = (
+            1,
+            "",
+            "sessions: transcript must be a JSON list of message objects\n",
+        )
+
+        for args, expected in (
+            (("show", "broken"), invalid_transcript),
+            (("ls", "--json"), (0, "[]\n", "")),
+            (("send", "latest", "hello"), (1, "", NO_CODE_SESSION)),
+            (("send", "broken", "hello"), invalid_transcript),
+        ):
+            before = self._snapshot()
+            with self.subTest(args=args, check="diagnostic"):
+                self.assertEqual(self._run(*args), expected)
+            with self.subTest(args=args, check="store contents"):
+                self.assertEqual(self._snapshot(), before)
+
 
 if __name__ == "__main__":
     unittest.main()
