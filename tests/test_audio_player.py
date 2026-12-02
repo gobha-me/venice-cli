@@ -767,6 +767,27 @@ class AudioPlayerBoundaryTests(unittest.TestCase):
                 )
                 self.assertFalse(unexpected_call.exists())
 
+    def test_normal_fallback_exit_130_keeps_its_positive_status(self):
+        self.install_player("aplay", executable=False)
+        launches = self.root / "player launches"
+        self.install_player("ffplay", status=130, trace=launches)
+        self.install_player("mpg123", trace=launches)
+
+        with contextlib.redirect_stderr(io.StringIO()) as errors:
+            self.assertIs(audio_player.play(self.audio), False)
+
+        self.assertEqual(
+            errors.getvalue(), f"ffplay exited 130; saved to {self.audio}\n"
+        )
+        self.assertEqual(launches.read_text(encoding="utf-8"), "ffplay\n")
+        self.assertEqual(
+            self.recorded_call(),
+            {
+                "player": "ffplay",
+                "argv": ["-nodisp", "-autoexit", "-loglevel", "quiet", str(self.audio)],
+            },
+        )
+
     def test_noisy_player_failure_reports_only_the_playback_diagnostic(self):
         self.install_player("aplay")  # Only the fallback writes the invocation record.
         player = self.bin / "paplay"
@@ -780,22 +801,7 @@ class AudioPlayerBoundaryTests(unittest.TestCase):
             encoding="utf-8",
         )
         player.chmod(0o755)
-        probe = (
-            "import sys\n"
-            "from pathlib import Path\n"
-            "from venice import audio_player\n"
-            "print(repr(audio_player.play(Path(sys.argv[1]))))\n"
-        )
-        import_root = Path(audio_player.__file__).resolve().parents[1]
-
-        result = subprocess.run(
-            [sys.executable, "-c", probe, str(self.audio)],
-            env={**os.environ, "PYTHONPATH": str(import_root)},
-            capture_output=True,
-            text=True,
-            check=True,
-            timeout=10,
-        )
+        result = self.play_from_temp_directory(self.audio, search_path=str(self.bin))
 
         self.assertEqual(result.stdout, "False\n")
         self.assertEqual(result.stderr, f"paplay exited 7; saved to {self.audio}\n")
@@ -817,10 +823,14 @@ class AudioPlayerBoundaryTests(unittest.TestCase):
 
         result = subprocess.run(
             [sys.executable, "-c", probe, str(self.audio)],
-            env={**os.environ, "PYTHONPATH": str(import_root)},
+            env={
+                **os.environ,
+                "PYTHONPATH": str(import_root),
+                "PYTHONIOENCODING": "utf-8",
+            },
             input=pending_input,
             capture_output=True,
-            text=True,
+            encoding="utf-8",
             check=True,
             timeout=10,
         )
@@ -1307,6 +1317,7 @@ class AudioPlayerBoundaryTests(unittest.TestCase):
             _python_launcher(
                 "import signal\n"
                 "signal.signal(signal.SIGINT, signal.SIG_DFL)\n"
+                "signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGINT})\n"
                 "signal.raise_signal(signal.SIGINT)\n"
             ),
             encoding="utf-8",
@@ -1330,7 +1341,9 @@ class AudioPlayerBoundaryTests(unittest.TestCase):
         player = self.bin / "paplay"
         player.write_text(
             _python_launcher(
-                "import os, signal\nos.killpg(os.getpgrp(), signal.SIGINT)\n"
+                "import os, signal\n"
+                "signal.signal(signal.SIGINT, signal.SIG_DFL)\n"
+                "os.killpg(os.getpgrp(), signal.SIGINT)\n"
             ),
             encoding="utf-8",
         )
@@ -1340,16 +1353,21 @@ class AudioPlayerBoundaryTests(unittest.TestCase):
             "from pathlib import Path\n"
             "from venice import audio_player\n"
             "signal.signal(signal.SIGINT, signal.default_int_handler)\n"
+            "signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGINT})\n"
             "print(repr(audio_player.play(Path(sys.argv[1]))))\n"
         )
         import_root = Path(audio_player.__file__).resolve().parents[1]
         # Deliver terminal-style SIGINT only to the playback probe and its player.
         result = subprocess.run(
             [sys.executable, "-c", probe, str(self.audio)],
-            env={**os.environ, "PYTHONPATH": str(import_root)},
+            env={
+                **os.environ,
+                "PYTHONPATH": str(import_root),
+                "PYTHONIOENCODING": "utf-8",
+            },
             start_new_session=True,
             capture_output=True,
-            text=True,
+            encoding="utf-8",
             check=True,
             timeout=10,
         )
