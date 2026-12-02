@@ -644,6 +644,65 @@ class SessionsErrorTests(unittest.TestCase):
         with self.subTest(check="store contents"):
             self.assertEqual(self._snapshot(), before)
 
+    def test_unfinished_envelope_is_not_a_saved_session(self):
+        saved = self._saved()
+        envelope = self.store / f"{saved.id}.json"
+        envelope.rename(envelope.with_suffix(".tmp"))
+        before = self._snapshot()
+        missing = f"sessions: no session named {saved.id!r}\n"
+
+        for args, expected in (
+            (
+                ("show", saved.id),
+                (1, "", f"sessions: no session {saved.id!r} in {self.store}\n"),
+            ),
+            (("send", saved.id, "hello"), (1, "", missing)),
+            (("ls", "--json"), (0, "[]\n", "")),
+            (("rm", saved.id), (1, "", missing)),
+        ):
+            with self.subTest(args=args):
+                self.assertEqual(
+                    (self._run(*args), self._snapshot()), (expected, before)
+                )
+
+    def test_send_unicode_whitespace_preserves_queued_steers(self):
+        saved = self._saved()
+        mailbox = self.store / saved.id / "mailbox"
+        mailbox.mkdir(parents=True)
+        (mailbox / "20260101T000000.000000-abcdef.msg").write_bytes(b"keep this queued")
+        before = self._snapshot()
+        whitespace = "\u00a0\u2003\u3000"
+
+        for message, stdin in ((whitespace, ""), ("-", whitespace)):
+            with self.subTest(use_stdin=message == "-"):
+                self.assertEqual(
+                    (
+                        self._run("send", saved.id, message, stdin=stdin),
+                        self._snapshot(),
+                    ),
+                    ((2, "", "sessions: empty steering message\n"), before),
+                )
+
+    def test_send_by_id_rejects_invalid_utf8_and_preserves_queue(self):
+        saved = self._saved()
+        path = self.store / f"{saved.id}.json"
+        path.write_bytes(b"\xff")
+        mailbox = self.store / saved.id / "mailbox"
+        mailbox.mkdir(parents=True)
+        (mailbox / "20260101T000000.000000-abcdef.msg").write_bytes(b"keep this queued")
+        before = self._snapshot()
+        diagnostic = (
+            f"sessions: invalid session JSON in {path}: "
+            "'utf-8' codec can't decode byte 0xff in position 0: invalid start byte\n"
+        )
+
+        result = self._run("send", saved.id, "do not queue this")
+
+        with self.subTest(check="diagnostic"):
+            self.assertEqual(result, (1, "", diagnostic))
+        with self.subTest(check="store contents"):
+            self.assertEqual(self._snapshot(), before)
+
 
 if __name__ == "__main__":
     unittest.main()
