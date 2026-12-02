@@ -509,6 +509,31 @@ class TestToolFitHarness(unittest.TestCase):
         self.assertIn("tool-fit:", err)
         self.assertFalse(self.output.exists())
 
+    def test_task_text_must_be_writable_in_utf8_before_inference(self):
+        task = {**TASKS[2], "description": "Rename the café menu helper. \U0001f4dd"}
+        self.answers = {task["id"]: answer("yes")}
+        self.tasks.write_text(json.dumps([task]), encoding="utf-8")
+
+        path, report = self.read_report()
+
+        markdown = path / "report.md"
+        self.assertEqual(report["results"][0]["description"], task["description"])
+        self.assertIn(task["description"], markdown.read_text(encoding="utf-8"))
+        previous_markdown = markdown.read_bytes()
+
+        task["description"] += "\ud83d"
+        self.tasks.write_text(json.dumps([task]), encoding="utf-8")
+        self.commands.clear()
+
+        status, out, err = self.run_harness()
+
+        self.assertNotEqual(status, 0, err)
+        self.assertEqual(out, "")
+        self.assertEqual(list(self.output.iterdir()), [path])
+        self.assertEqual(markdown.read_bytes(), previous_markdown)
+        programs = [Path(command[0]).name for command, _ in self.commands]
+        self.assertEqual(programs, [], "invalid Unicode must fail before the paid completion")
+
     def test_invalid_budget_is_rejected_before_subprocesses(self):
         for options in (("--max-spend", "0"), ("--max-spend", "nan"),
                         ("--max-spend", "inf"), ("--max-tokens", "0")):
@@ -688,6 +713,41 @@ class TestToolFitHarness(unittest.TestCase):
         self.assertIn("No new gaps to draft.", (second / "report.md").read_text(encoding="utf-8"))
         self.assertEqual({file: file.read_bytes() for file in first.rglob("*") if file.is_file()},
                          first_files)
+
+    def test_overlapping_runs_publish_only_their_own_reports_and_drafts(self):
+        run_command = self.run_command
+        second_answers = {task["id"]: answer("yes") for task in TASKS}
+        second_answers["code"] = answer(
+            "limp", time_savers=[("rename-preview", "Preview the rename.")],
+        )
+        second_path = None
+
+        def interleave(command, **kwargs):
+            nonlocal second_path
+            if Path(command[0]).name == "venice":
+                with mock.patch.object(self, "run_command", run_command), \
+                        mock.patch.object(self, "answers", second_answers):
+                    second_path, _ = self.read_report("--max-spend", "0.50")
+            return run_command(command, **kwargs)
+
+        with mock.patch.object(self, "run_command", interleave):
+            first_path, first_report = self.read_report()
+
+        self.assertIsNotNone(second_path)
+        self.assertCountEqual(self.output.iterdir(), [first_path, second_path])
+        self.assertEqual(first_report["max_spend_usd"], 0.25)
+        second_report = json.loads((second_path / "report.json").read_text(encoding="utf-8"))
+        self.assertEqual(second_report["max_spend_usd"], 0.50)
+        for path, report, expected in (
+            (first_path, first_report, ["batch-image-export", "offline-preview", "archive-reader", "project-index"]),
+            (second_path, second_report, ["rename-preview"]),
+        ):
+            with self.subTest(path=path):
+                self.assertCountEqual([draft["key"] for draft in report["draft_issues"]], expected)
+                self.assertCountEqual([file.stem for file in (path / "drafts").iterdir()], expected)
+                markdown = (path / "report.md").read_text(encoding="utf-8")
+                for key in expected:
+                    self.assertIn(f"drafts/{key}.md", markdown)
 
     def test_reports_and_drafts_publish_when_completion_usage_is_missing(self):
         self.usage = None

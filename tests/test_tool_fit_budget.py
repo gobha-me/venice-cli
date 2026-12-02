@@ -222,6 +222,28 @@ class TestToolFitBudget(unittest.TestCase):
                         self.assertEqual(output, "")
                         self.assertIn("exceeds --max-spend", error)
 
+    def test_conflicting_catalog_rates_block_completion(self):
+        client = VeniceClient("test-fake-key", base_url="https://venice.example.test")
+        # The two input prices imply bounds on opposite sides of the cap.
+        # The probe cannot verify the cap by picking one of the duplicate rates.
+        catalog = json.dumps(self.client.get_json.return_value).replace(
+            '"input": {"usd": 4}', '"input": {"usd": 8, "usd": 4}',
+        ).encode("utf-8")
+        completion = json.dumps(self.client.post_json.return_value).encode("utf-8")
+        replies = {("GET", "/models"): catalog, ("POST", "/chat/completions"): completion}
+
+        def request(method, path, **kwargs):
+            return 200, "application/json", replies[method, path]
+
+        self.build_client.return_value = client
+        with mock.patch.object(client, "request", side_effect=request) as transport:
+            status, output, error = self.invoke("--max-spend", "0.22", "--max-tokens", "4096")
+
+        self.assertEqual([call.args for call in transport.call_args_list], [("GET", "/models")])
+        self.assertNotEqual(status, 0, error)
+        self.assertEqual(output, "")
+        self.assertTrue(error)
+
     def test_lower_session_cap_blocks_before_completion_even_with_yes(self):
         for config, options in (
             ({}, ("--session-max-spend", "0.212991")),
