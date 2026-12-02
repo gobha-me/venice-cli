@@ -3,6 +3,7 @@
 import contextlib
 import io
 import json
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -286,6 +287,31 @@ class TestToolFitChat(unittest.TestCase):
                 self.assertNotIn("read_file", reply["tools"])
                 self.assertNotIn("venice_video", reply["tools"])
 
+    def test_missing_coding_root_preserves_chat_inventory(self):
+        with tempfile.TemporaryDirectory() as workspace:
+            root = Path(workspace) / "configured-root"
+            self.config["defaults"]["code"] = {"root": str(root), "assets": True}
+
+            rc, out, err = self.run_probe("--no-mcp")
+
+            self.assertEqual(rc, 0, err)
+            self.assertIn(str(root), err)
+            self.client.post_json.assert_called_once()
+            missing_root = json.loads(out)["tools_by_command"]
+            self.assertEqual(missing_root["venice code"], [])
+            self.assertIn("venice_image", missing_root["venice chat --tools"])
+
+            root.mkdir()
+            self.client.post_json.reset_mock()
+            rc, out, err = self.run_probe("--no-mcp")
+
+        self.assertEqual(rc, 0, err)
+        self.client.post_json.assert_called_once()
+        available_root = json.loads(out)["tools_by_command"]
+        self.assertEqual(available_root["venice chat --tools"], missing_root["venice chat --tools"])
+        self.assertIn("read_file", available_root["venice code"])
+        self.assertIn("venice_video", available_root["venice code"])
+
     def test_review_schema_requires_enabled_config_and_usable_reviewer(self):
         self.client.get_json.return_value["data"].extend([
             {"id": "review-model", "model_spec": {"capabilities": {"supportsFunctionCalling": True}}},
@@ -354,9 +380,10 @@ class TestToolFitChat(unittest.TestCase):
         self.assertEqual(out, "")
         self.assertIn("complete text answer", err)
 
-    def test_rejects_truncated_blank_or_missing_assessment(self):
+    def test_rejects_truncated_filtered_blank_or_missing_assessment(self):
         for choices in (
             [{"message": {"content": ASSESSMENT}, "finish_reason": "length"}],
+            [{"message": {"content": ASSESSMENT}, "finish_reason": "content_filter"}],
             [{"message": {"content": "   "}, "finish_reason": "stop"}],
             [{"message": {"content": {"docs": "yes"}}, "finish_reason": "stop"}],
             [],

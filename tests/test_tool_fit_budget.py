@@ -69,6 +69,14 @@ class TestToolFitBudget(unittest.TestCase):
         self.client.post_json.assert_called_once()
         self.assertLessEqual(json.loads(output)["cost_upper_bound_usd"], 0.212992)
 
+    def test_one_more_output_token_exceeds_an_exact_cap(self):
+        status, output, error = self.invoke("--max-spend", "0.212992", "--max-tokens", "4097")
+
+        self.assertEqual(status, 1, error)
+        self.assertEqual(output, "")
+        self.assertIn("cost bound $0.213012 exceeds --max-spend", error)
+        self.client.post_json.assert_not_called()
+
     def test_bound_above_cap_blocks_even_with_yes(self):
         status, output, error = self.invoke(
             "--max-spend", "0.212991", "--max-tokens", "4096", "--yes",
