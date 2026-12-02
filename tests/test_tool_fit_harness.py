@@ -578,6 +578,20 @@ class TestToolFitHarness(unittest.TestCase):
                                  expected_calls)
                 self.assertEqual(list(self.output.iterdir()), [])
 
+    def test_invalid_issue_listing_stops_before_paid_probe(self):
+        self.issues = [
+            {"title": "Access the archive", "body": "<!-- tool-fit-gap: archive-reader -->"},
+            {"title": None, "body": None},
+        ]
+
+        status, out, err = self.run_harness()
+
+        self.assertEqual([Path(command[0]).name for command, _ in self.commands], ["gh"])
+        self.assertEqual(status, 1)
+        self.assertEqual(out, "")
+        self.assertIn("tool-fit:", err)
+        self.assertEqual(list(self.output.iterdir()), [])
+
     def test_failed_draft_write_preserves_previously_published_report(self):
         path, _ = self.read_report()
         previous_files = {file: file.read_bytes() for file in path.rglob("*") if file.is_file()}

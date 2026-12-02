@@ -399,6 +399,25 @@ class TestToolFitChat(unittest.TestCase):
                 self.assertEqual(out, "")
                 self.assertIn("complete text answer", err)
 
+    def test_invalid_token_usage_leaves_the_assessment_and_spend_bound_available(self):
+        for usage in (
+            {"prompt_tokens": 41},
+            {"prompt_tokens": 41, "completion_tokens": -1},
+            {"prompt_tokens": True, "completion_tokens": 23},
+        ):
+            with self.subTest(usage=usage):
+                self.client.post_json.reset_mock()
+                self.client.post_json.return_value["usage"] = usage
+
+                rc, out, err = self.run_probe("--no-mcp")
+
+                self.assertEqual(rc, 0, err)
+                self.client.post_json.assert_called_once()
+                reply = json.loads(out)
+                self.assertEqual(reply["final"], ASSESSMENT)
+                self.assertEqual(reply["cost_upper_bound_usd"], 0.008448)
+                self.assertIsNone(reply["usage"])
+
     def test_rejects_model_without_function_calling_without_spending(self):
         self.capabilities["supportsFunctionCalling"] = False
 
