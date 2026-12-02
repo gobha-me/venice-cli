@@ -522,6 +522,12 @@ class TestToolFitHarness(unittest.TestCase):
             "extra task": json.dumps({**self.answers, "extra": answer("yes")}),
             "duplicate task": '{"code": {}, ' + valid[1:],
             "invalid status": json.dumps({**self.answers, "code": answer("maybe")}),
+            "missing answer field": json.dumps({
+                **self.answers, "code": {"can_do": "yes", "missing_tools": []},
+            }),
+            "extra answer field": json.dumps({
+                **self.answers, "code": {**answer("yes"), "notes": "Looks good."},
+            }),
             "non-array gaps": json.dumps({
                 **self.answers, "code": {**answer("no"), "missing_tools": {}},
             }),
@@ -540,6 +546,27 @@ class TestToolFitHarness(unittest.TestCase):
                 self.assertEqual(out, "")
                 self.assertIn("tool-fit:", err)
                 self.assertEqual(list(self.output.iterdir()), [])
+
+    def test_capability_key_length_boundary_preserves_published_draft(self):
+        key = "export-" + "a" * 73
+        summary = "Export the complete image set."
+        self.answers["code"] = answer("limp", time_savers=[(key, summary)])
+
+        path, report = self.read_report()
+
+        self.assertIn(key, {draft["key"] for draft in report["draft_issues"]})
+        draft = path / "drafts" / f"{key}.md"
+        self.assertIn(summary, draft.read_text(encoding="utf-8"))
+        previous_draft = draft.read_bytes()
+
+        self.answers["code"] = answer("limp", time_savers=[(key + "a", summary)])
+        status, out, err = self.run_harness()
+
+        self.assertEqual(status, 1, err)
+        self.assertEqual(out, "")
+        self.assertIn("invalid time_savers", err)
+        self.assertEqual(list(self.output.iterdir()), [path])
+        self.assertEqual(draft.read_bytes(), previous_draft)
 
     def test_fenced_model_answer_preserves_summary_as_literal_text(self):
         summary = "Review these examples:\n\n# heading\n[link](https://example.invalid)"

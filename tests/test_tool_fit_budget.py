@@ -77,6 +77,31 @@ class TestToolFitBudget(unittest.TestCase):
         self.assertIn("cost bound $0.213012 exceeds --max-spend", error)
         self.client.post_json.assert_not_called()
 
+    def test_reported_completion_spend_must_fit_the_cap(self):
+        # The same request fits the preflight quote in both cases. In the second
+        # case the provider reports one more output token than requested.
+        for output_tokens in (4096, 4097):
+            with self.subTest(output_tokens=output_tokens):
+                self.client.post_json.reset_mock()
+                self.client.post_json.return_value["usage"] = {
+                    "prompt_tokens": 32_768,
+                    "completion_tokens": output_tokens,
+                }
+
+                status, output, error = self.invoke(
+                    "--max-spend", "0.212992", "--max-tokens", "4096",
+                )
+
+                self.client.post_json.assert_called_once()
+                self.assertEqual(self.client.post_json.call_args.args[1]["max_tokens"], 4096)
+                if output_tokens == 4096:
+                    self.assertEqual(status, 0, error)
+                    self.assertAlmostEqual(json.loads(output)["usage"]["billed_total"], 0.212992)
+                else:
+                    self.assertNotEqual(status, 0, "reported spend of $0.213012 exceeds the cap")
+                    self.assertEqual(output, "")
+                    self.assertIn("spend", error.lower())
+
     def test_bound_above_cap_blocks_even_with_yes(self):
         status, output, error = self.invoke(
             "--max-spend", "0.212991", "--max-tokens", "4096", "--yes",
@@ -253,6 +278,25 @@ class TestToolFitBudget(unittest.TestCase):
                 self.assertEqual(output, "")
                 self.assertIn(f"exceeds {flag}", error)
                 self.client.post_json.assert_not_called()
+
+    def test_explicitly_free_catalog_rates_fit_a_zero_session_cap(self):
+        self.spec["pricing"] = {"input": {"usd": 0}, "output": {"usd": 0}}
+        self.client.post_json.return_value["usage"] = {
+            "prompt_tokens": 100,
+            "completion_tokens": 25,
+        }
+
+        status, output, error = self.invoke(
+            "--max-spend", "0.22", "--session-max-spend", "0", "--max-tokens", "4096",
+        )
+
+        self.assertEqual(status, 0, error)
+        self.client.post_json.assert_called_once()
+        report = json.loads(output)
+        self.assertEqual(report["effective_max_spend_usd"], 0)
+        self.assertEqual(report["cost_upper_bound_usd"], 0)
+        self.assertEqual(report["usage"]["billed_total"], 0)
+        self.assertFalse(report["usage"]["unpriced"])
 
     def test_higher_cache_rates_are_included_in_bound(self):
         for rate in ("cache_input", "cache_write", "cache_write_1h"):
