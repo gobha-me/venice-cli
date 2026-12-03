@@ -742,6 +742,70 @@ class SessionsErrorTests(unittest.TestCase):
             with self.subTest(args=args, check="store contents"):
                 self.assertEqual(self._snapshot(), before)
 
+    def test_invalid_context_archive_is_reported_or_skipped_without_writes(self):
+        saved = self._saved()
+        path = self.store / f"{saved.id}.json"
+        envelope = saved.to_envelope()
+        envelope["context_archive"] = {"entries": []}
+        path.write_text(json.dumps(envelope), encoding="utf-8")
+        invalid_archive = (
+            1,
+            "",
+            "sessions: invalid context archive: context_archive must be a JSON list\n",
+        )
+
+        for args, expected in (
+            (("show", saved.id), invalid_archive),
+            (("ls", "--json"), (0, "[]\n", "")),
+            (("send", "latest", "do not queue this"), (1, "", NO_CODE_SESSION)),
+            (("send", saved.id, "do not queue this"), invalid_archive),
+        ):
+            before = self._snapshot()
+            with self.subTest(args=args):
+                self.assertEqual(
+                    (self._run(*args), self._snapshot()), (expected, before)
+                )
+
+    def test_missing_id_in_read_only_store_keeps_missing_diagnostics(self):
+        self._saved()
+        before = self._snapshot()
+        original_mode = stat.S_IMODE(self.store.stat().st_mode)
+        self.store.chmod(0o555)
+        self.addCleanup(self.store.chmod, original_mode)
+
+        for args, diagnostic in (
+            (("show", "absent"), f"sessions: no session 'absent' in {self.store}\n"),
+            (("send", "absent", "hello"), "sessions: no session named 'absent'\n"),
+            (("rm", "absent"), "sessions: no session named 'absent'\n"),
+        ):
+            with self.subTest(args=args):
+                self.assertEqual(
+                    (self._run(*args), self._snapshot()), ((1, "", diagnostic), before)
+                )
+
+    def test_stdin_dash_is_one_character_and_whitespace_only_is_empty(self):
+        saved = self._saved()
+        mailbox = self.store / saved.id / "mailbox"
+
+        result = self._run("send", saved.id, "-", stdin=" \t-\n")
+        self.assertEqual(
+            (result, [(path.suffix, path.read_bytes()) for path in mailbox.glob("*")]),
+            (
+                (
+                    0,
+                    "",
+                    f"queued steering message for session {saved.id} (1 pending)\n",
+                ),
+                [(".msg", b"-")],
+            ),
+        )
+
+        before = self._snapshot()
+        self.assertEqual(
+            (self._run("send", saved.id, "-", stdin=" \t\n"), self._snapshot()),
+            ((2, "", "sessions: empty steering message\n"), before),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
