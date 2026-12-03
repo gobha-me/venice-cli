@@ -77,6 +77,22 @@ class TestToolFitBudget(unittest.TestCase):
         self.assertIn("cost bound $0.213012 exceeds --max-spend", error)
         self.client.post_json.assert_not_called()
 
+    def test_uncapped_session_still_enforces_the_run_cap(self):
+        options = ("--session-max-spend", "-1", "--max-tokens", "4096")
+
+        status, output, error = self.invoke("--max-spend", "0.212991", *options)
+
+        self.assertEqual(status, 1, error)
+        self.assertEqual(output, "")
+        self.assertIn("exceeds --max-spend", error)
+        self.client.post_json.assert_not_called()
+
+        status, output, error = self.invoke("--max-spend", "0.212992", *options)
+
+        self.assertEqual(status, 0, error)
+        self.assertEqual(json.loads(output)["effective_max_spend_usd"], 0.212992)
+        self.client.post_json.assert_called_once()
+
     def test_reported_completion_spend_must_fit_the_cap(self):
         # The same request fits the preflight quote in both cases. In the second
         # case the provider reports one more output token than requested.

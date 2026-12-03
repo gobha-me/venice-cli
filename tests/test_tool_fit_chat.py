@@ -6,11 +6,13 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 from venice import cli
 from venice.client import VeniceAPIError, VeniceClient
 from venice.commands import chat
+from venice.commands._mcp_client import attach as attach_mcp
 
 
 ASSESSMENT = json.dumps({
@@ -419,6 +421,51 @@ class TestToolFitChat(unittest.TestCase):
         self.assertNotEqual(rc, 0)
         self.assertEqual(out, "")
         self.assertIn("unknown MCP server 'missing'", err)
+
+    def test_paginated_mcp_discovery_supplies_all_schemas_before_completion(self):
+        def tool(name):
+            return SimpleNamespace(name=name, description=name, input_schema=self.mcp_schema)
+
+        first_page = SimpleNamespace(tools=[tool("find")], next_cursor="page-2")
+        second_page = SimpleNamespace(tools=[tool("fetch")], next_cursor=None)
+        self.attach.side_effect = attach_mcp
+
+        pages = {"success": second_page, "failure": OSError("could not list the second page")}
+        for outcome, next_page in pages.items():
+            with self.subTest(outcome=outcome):
+                session = mock.Mock()
+                session.initialize = mock.AsyncMock()
+                session.list_tools = mock.AsyncMock(side_effect=[first_page, next_page])
+                session.call_tool = mock.AsyncMock()
+                session_context = mock.MagicMock()
+                session_context.__aenter__.return_value = session
+                sdk = SimpleNamespace(ClientSession=mock.Mock(return_value=session_context))
+                self.client.post_json.reset_mock()
+
+                with mock.patch.dict("sys.modules", {"mcp": sdk}), mock.patch.object(
+                    chat._mcp_client._Bridge, "_open_transport", return_value=(None, None),
+                ):
+                    rc, out, err = self.run_probe("--mcp", "docs")
+
+                session.call_tool.assert_not_called()
+                session_context.__aexit__.assert_awaited_once()
+                if outcome == "failure":
+                    self.assertEqual(self.client.post_json.call_count, 0,
+                                     "the probe attempted inference after incomplete discovery")
+                    self.assertNotEqual(rc, 0)
+                    self.assertEqual(out, "")
+                    self.assertIn("could not list the second page", err)
+                else:
+                    self.assertEqual(rc, 0, err)
+                    self.client.post_json.assert_called_once()
+                    payload = self.client.post_json.call_args.args[1]
+                    schemas = {row["function"]["name"]: row["function"]["parameters"]
+                               for row in payload["tools"]}
+                    inventory = json.loads(out)["tools_by_command"]["venice chat --tools"]
+                    for name in ("docs__find", "docs__fetch"):
+                        self.assertIn(name, inventory)
+                        self.assertEqual(schemas[name], self.mcp_schema)
+                self.assertEqual(session.list_tools.await_count, 2)
 
     def test_tool_call_returned_by_provider_is_never_dispatched(self):
         self.client.post_json.return_value["choices"][0]["message"]["tool_calls"] = [{
