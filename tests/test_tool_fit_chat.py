@@ -247,6 +247,31 @@ class TestToolFitChat(unittest.TestCase):
             "venice code": [],
         })
 
+    def test_chat_memory_and_browser_schemas_require_their_opt_ins(self):
+        for flag, name in (("--memory", "memory_search"), ("--browser", "web_fetch")):
+            with self.subTest(tool=name):
+                self.client.post_json.reset_mock()
+                selection = ("--no-mcp", "--tool", name)
+
+                rc, out, err = self.run_probe(*selection)
+
+                self.client.post_json.assert_not_called()
+                self.assertNotEqual(rc, 0)
+                self.assertEqual(out, "")
+                self.assertIn(name, err)
+
+                rc, out, err = self.run_probe(flag, *selection)
+
+                self.assertEqual(rc, 0, err)
+                self.client.post_json.assert_called_once()
+                payload = self.client.post_json.call_args.args[1]
+                self.assertEqual(payload["tool_choice"], "none")
+                self.assertEqual([row["function"]["name"] for row in payload["tools"]], [name])
+                self.assertEqual(json.loads(out)["tools_by_command"], {
+                    "venice chat --tools": [name],
+                    "venice code": [],
+                })
+
     def test_unavailable_index_tool_rejects_entire_selection_before_completion(self):
         for selection in (("--tool", "project_search"),
                           ("--tool", "read_file", "--tool", "project_search")):

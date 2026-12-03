@@ -244,6 +244,32 @@ class TestToolFitBudget(unittest.TestCase):
         self.assertEqual(output, "")
         self.assertTrue(error)
 
+    def test_conflicting_entries_for_model_cannot_bypass_cap(self):
+        catalog = self.client.get_json.return_value["data"]
+        standard = catalog[0]
+        higher = {
+            "id": standard["id"],
+            "model_spec": {
+                **self.spec,
+                "pricing": {"input": {"usd": 8}, "output": {"usd": 20}},
+            },
+        }
+        # $0.212992 covers the cheaper entry exactly. The second entry would
+        # require $0.344064 for the same request and advertises the same model id.
+        for first, second in ((standard, higher), (higher, standard)):
+            with self.subTest(first_input_rate=first["model_spec"]["pricing"]["input"]["usd"]):
+                catalog[:] = [first, second]
+                self.client.post_json.reset_mock()
+
+                status, output, error = self.invoke(
+                    "--model", standard["id"], "--max-spend", "0.212992", "--max-tokens", "4096",
+                )
+
+                self.client.post_json.assert_not_called()
+                self.assertNotEqual(status, 0)
+                self.assertEqual(output, "")
+                self.assertTrue(error)
+
     def test_lower_session_cap_blocks_before_completion_even_with_yes(self):
         for config, options in (
             ({}, ("--session-max-spend", "0.212991")),

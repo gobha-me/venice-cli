@@ -627,6 +627,23 @@ class TestToolFitHarness(unittest.TestCase):
         self.assertEqual(list(self.output.iterdir()), [path])
         self.assertEqual(draft.read_bytes(), previous_draft)
 
+    def test_unwritable_model_text_keeps_previous_report_and_drafts(self):
+        path, _ = self.read_report()
+        previous_files = {file: file.read_bytes() for file in path.rglob("*") if file.is_file()}
+        # The escaped surrogate survives JSON decoding but cannot appear in a UTF-8 report.
+        self.answers["code"] = answer("limp", time_savers=[("code-preview", "Preview \ud83d")])
+        self.commands.clear()
+
+        status, out, err = self.run_harness()
+
+        self.assertEqual(status, 1, err)
+        self.assertEqual(out, "")
+        self.assertIn("tool-fit:", err)
+        self.assertEqual([Path(command[0]).name for command, _ in self.commands], ["gh", "venice"])
+        self.assertEqual(list(self.output.iterdir()), [path])
+        files = {file: file.read_bytes() for file in path.rglob("*") if file.is_file()}
+        self.assertEqual(files, previous_files)
+
     def test_fenced_model_answer_preserves_summary_as_literal_text(self):
         summary = "Review these examples:\n\n# heading\n[link](https://example.invalid)"
         self.answers["code"] = answer("limp", time_savers=[("code-preview", summary)])
