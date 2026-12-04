@@ -806,6 +806,58 @@ class SessionsErrorTests(unittest.TestCase):
             ((2, "", "sessions: empty steering message\n"), before),
         )
 
+    def test_invalid_protected_system_message_count_rejects_session(self):
+        saved = self._saved()
+        envelope = saved.to_envelope()
+        envelope["messages"].insert(0, {"role": "system", "content": "fixture"})
+        path = self.store / f"{saved.id}.json"
+        mailbox = self.store / saved.id / "mailbox"
+        mailbox.mkdir(parents=True)
+        (mailbox / "20260101T000000.000000-abcdef.msg").write_bytes(b"keep queued")
+        invalid_count = (1, "", "sessions: protected_system_messages is invalid\n")
+
+        # Exactly one leading system message makes True numerically in range.
+        for count in (-1, 2, True):
+            envelope["protected_system_messages"] = count
+            path.write_text(json.dumps(envelope), encoding="utf-8")
+            before = self._snapshot()
+            for args, expected in (
+                (("show", saved.id), invalid_count),
+                (("ls", "--json"), (0, "[]\n", "")),
+                (("send", "latest", "hello"), (1, "", NO_CODE_SESSION)),
+                (("send", saved.id, "hello"), invalid_count),
+            ):
+                with self.subTest(count=count, args=args):
+                    self.assertEqual(
+                        (self._run(*args), self._snapshot()), (expected, before)
+                    )
+
+    def test_rm_retries_after_store_becomes_writable(self):
+        self._saved(command="chat")
+        after_removal = self._snapshot()
+        saved = self._saved()
+        mailbox = self.store / saved.id / "mailbox"
+        mailbox.mkdir(parents=True)
+        (mailbox / "20260101T000000.000000-abcdef.msg").write_bytes(b"keep until rm")
+        before = self._snapshot()
+        original_mode = stat.S_IMODE(self.store.stat().st_mode)
+        self.store.chmod(0o555)
+        try:
+            path = self.store / f"{saved.id}.json"
+            denied = PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(path))
+            diagnostic = f"sessions: cannot delete session '{saved.id}': {denied}\n"
+            self.assertEqual(
+                (self._run("rm", saved.id), self._snapshot()),
+                ((1, "", diagnostic), before),
+            )
+        finally:
+            self.store.chmod(original_mode)
+
+        self.assertEqual(
+            (self._run("rm", saved.id), self._snapshot()),
+            ((0, "", f"removed session '{saved.id}'.\n"), after_removal),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
