@@ -93,6 +93,7 @@ RATE_LIMITS = {
 
 # image._decode_images() only base64-decodes and writes, so any bytes will do.
 PNG_BYTES = b"\x89PNG\r\n\x1a\nfake"
+WAV_BYTES = b"RIFF\x00\x00\x00\x00WAVE"
 
 _USAGE = {"prompt_tokens": 11, "completion_tokens": 3, "total_tokens": 14}
 
@@ -349,6 +350,12 @@ def _make_handler(api: FakeVenice):
                     "images": [base64.b64encode(PNG_BYTES).decode("ascii")] * n,
                     "request": {"data": body or {}},
                 })
+            elif path == "/audio/speech":
+                self.send_response(200)
+                self.send_header("Content-Type", "audio/wav")
+                self.send_header("Content-Length", str(len(WAV_BYTES)))
+                self.end_headers()
+                self.wfile.write(WAV_BYTES)
             elif path == "/chat/completions":
                 scripted = api._next_chat()
                 model = (body or {}).get("model", "llama-3.3-70b")
