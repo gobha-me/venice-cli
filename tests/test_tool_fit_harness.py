@@ -580,6 +580,18 @@ class TestToolFitHarness(unittest.TestCase):
             "missing task": json.dumps({"code": self.answers["code"], "images": self.answers["images"]}),
             "extra task": json.dumps({**self.answers, "extra": answer("yes")}),
             "duplicate task": '{"code": {}, ' + valid[1:],
+            "duplicate answer field": valid.replace(
+                '"can_do": "yes"', '"can_do": "no", "can_do": "yes"', 1,
+            ),
+            "duplicate capability identity": valid.replace(
+                '"key": "batch-image-export"',
+                '"key": "project-index", "key": "batch-image-export"', 1,
+            ),
+            "duplicate capability summary": valid.replace(
+                '"summary": "Export each view in one request."',
+                '"summary": "Different capability", "summary": "Export each view in one request."',
+                1,
+            ),
             "invalid status": json.dumps({**self.answers, "code": answer("maybe")}),
             "missing answer field": json.dumps({
                 **self.answers, "code": {"can_do": "yes", "missing_tools": []},

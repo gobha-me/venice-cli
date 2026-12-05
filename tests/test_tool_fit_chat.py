@@ -467,6 +467,71 @@ class TestToolFitChat(unittest.TestCase):
                         self.assertEqual(schemas[name], self.mcp_schema)
                 self.assertEqual(session.list_tools.await_count, 2)
 
+    def test_multiple_mcp_servers_keep_distinct_schemas_and_require_complete_discovery(self):
+        # Both servers offer a tool with the same local name, but their
+        # capabilities differ. The model must see both, or neither on failure.
+        self.config["mcpServers"]["archive"] = {"url": "https://archive.example.test/mcp"}
+        archive_schema = {
+            "type": "object",
+            "properties": {"collection": {"type": "string"}},
+            "required": ["collection"],
+        }
+        descriptors = [
+            SimpleNamespace(name="find", description="Find a document", input_schema=self.mcp_schema),
+            SimpleNamespace(name="find", description="Find an archived collection",
+                            input_schema=archive_schema),
+        ]
+        self.attach.side_effect = attach_mcp
+        for second_server_fails in (False, True):
+            with self.subTest(second_server_fails=second_server_fails):
+                sessions = []
+                contexts = []
+                for descriptor in descriptors:
+                    session = mock.Mock()
+                    session.initialize = mock.AsyncMock()
+                    session.list_tools = mock.AsyncMock(return_value=SimpleNamespace(
+                        tools=[descriptor], next_cursor=None,
+                    ))
+                    session.call_tool = mock.AsyncMock()
+                    context = mock.MagicMock()
+                    context.__aenter__.return_value = session
+                    sessions.append(session)
+                    contexts.append(context)
+                if second_server_fails:
+                    sessions[1].list_tools.side_effect = OSError("archive discovery unavailable")
+                sdk = SimpleNamespace(ClientSession=mock.Mock(side_effect=contexts))
+                self.client.post_json.reset_mock()
+
+                with mock.patch.dict("sys.modules", {"mcp": sdk}), mock.patch.object(
+                    chat._mcp_client._Bridge, "_open_transport", return_value=(None, None),
+                ):
+                    rc, out, err = self.run_probe("--mcp", "docs", "--mcp", "archive")
+
+                for session, context in zip(sessions, contexts):
+                    session.initialize.assert_awaited_once()
+                    session.list_tools.assert_awaited_once()
+                    session.call_tool.assert_not_called()
+                    context.__aexit__.assert_awaited_once()
+                if second_server_fails:
+                    self.client.post_json.assert_not_called()
+                    self.assertNotEqual(rc, 0)
+                    self.assertEqual(out, "")
+                    self.assertIn("archive discovery unavailable", err)
+                else:
+                    self.assertEqual(rc, 0, err)
+                    self.client.post_json.assert_called_once()
+                    payload = self.client.post_json.call_args.args[1]
+                    self.assertEqual(payload["tool_choice"], "none")
+                    schemas = {row["function"]["name"]: row["function"]["parameters"]
+                               for row in payload["tools"]}
+                    inventory = json.loads(out)["tools_by_command"]
+                    for name, schema in (("docs__find", self.mcp_schema),
+                                         ("archive__find", archive_schema)):
+                        self.assertEqual(schemas[name], schema)
+                        self.assertIn(name, inventory["venice chat --tools"])
+                        self.assertNotIn(name, inventory["venice code"])
+                    self.assertEqual(len(schemas), len(payload["tools"]))
+
     def test_tool_call_returned_by_provider_is_never_dispatched(self):
         self.client.post_json.return_value["choices"][0]["message"]["tool_calls"] = [{
             "id": "call-1",
