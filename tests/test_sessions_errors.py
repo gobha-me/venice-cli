@@ -918,6 +918,59 @@ class SessionsErrorTests(unittest.TestCase):
             before,
         )
 
+    def test_file_at_store_path_is_preserved_when_sessions_are_unavailable(self):
+        payload = b"keep the file occupying the session store"
+        self.store.write_bytes(payload)
+        mode = stat.S_IMODE(self.store.stat().st_mode)
+        path = self.store / "absent.json"
+        blocked = NotADirectoryError(
+            errno.ENOTDIR, os.strerror(errno.ENOTDIR), str(path)
+        )
+
+        for args, expected in (
+            (("ls",), (0, "", EMPTY_STORE)),
+            (("ls", "--json"), (0, "[]\n", "")),
+            (
+                ("show", "absent"),
+                (1, "", f"sessions: no session 'absent' in {self.store}\n"),
+            ),
+            (
+                ("send", "absent", "hello"),
+                (1, "", "sessions: no session named 'absent'\n"),
+            ),
+            (("send", "latest", "hello"), (1, "", NO_CODE_SESSION)),
+            (
+                ("rm", "absent"),
+                (1, "", f"sessions: cannot delete session 'absent': {blocked}\n"),
+            ),
+        ):
+            with self.subTest(args=args):
+                self.assertEqual(self._run(*args), expected)
+                self.assertEqual(
+                    (
+                        self.store.is_file(),
+                        self.store.read_bytes(),
+                        stat.S_IMODE(self.store.stat().st_mode),
+                    ),
+                    (True, payload, mode),
+                )
+
+    def test_send_missing_target_is_reported_before_empty_message(self):
+        self._saved(command="chat")
+        before = self._snapshot()
+
+        for target, diagnostic in (
+            ("absent", "sessions: no session named 'absent'\n"),
+            ("latest", NO_CODE_SESSION),
+        ):
+            for message, stdin in (("", ""), ("-", " \t\n")):
+                with self.subTest(target=target, message=message):
+                    self.assertEqual(
+                        self._run("send", target, message, stdin=stdin),
+                        (1, "", diagnostic),
+                    )
+                    self.assertEqual(self._snapshot(), before)
+
 
 if __name__ == "__main__":
     unittest.main()
