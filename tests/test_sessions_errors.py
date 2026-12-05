@@ -1023,6 +1023,76 @@ class SessionsErrorTests(unittest.TestCase):
                 ):
                     self.assertEqual(self._snapshot(), before)
 
+    def test_empty_transcript_is_a_saved_session_not_an_empty_store(self):
+        saved = self._saved()
+        envelope = saved.to_envelope()
+        envelope["messages"] = []
+        path = self.store / f"{saved.id}.json"
+        path.write_text(json.dumps(envelope), encoding="utf-8")
+        before = self._snapshot()
+
+        code, out, err = self._run("ls", "--json")
+        self.assertEqual(
+            (code, err, json.loads(out), self._snapshot()),
+            (
+                0,
+                "",
+                [
+                    {
+                        "id": saved.id,
+                        "command": "code",
+                        "updated": saved.updated,
+                        "messages": 0,
+                        "model": "fixture-model",
+                        "pending": 0,
+                    }
+                ],
+                before,
+            ),
+        )
+        # Resolving latest must find the zero-message session. The error is
+        # about the steering text, not the absence of a saved conversation.
+        self.assertEqual(
+            (self._run("send", "latest", ""), self._snapshot()),
+            ((2, "", "sessions: empty steering message\n"), before),
+        )
+        self.assertEqual(
+            (self._run("rm", saved.id), self._snapshot()),
+            ((0, "", f"removed session '{saved.id}'.\n"), {}),
+        )
+        self.assertEqual(
+            (self._run("ls", "--json"), self._snapshot()),
+            ((0, "[]\n", ""), {}),
+        )
+
+    def test_empty_steer_on_read_only_store_preserves_existing_mailbox(self):
+        saved = self._saved()
+        mailbox = self.store / saved.id / "mailbox"
+        mailbox.mkdir(parents=True)
+        (mailbox / "20260101T000000.000000-abcdef.msg").write_bytes(b"keep queued")
+        original_mode = stat.S_IMODE(self.store.stat().st_mode)
+        self.store.chmod(0o555)
+        self.addCleanup(self.store.chmod, original_mode)
+        self.assertFalse(
+            os.access(self.store, os.W_OK), "fixture must really deny writes"
+        )
+        before = self._snapshot()
+
+        self.assertTrue(os.access(mailbox, os.W_OK), "mailbox must remain writable")
+
+        # An existing mailbox is still writable even though the store root
+        # is not. Rejection must not queue an empty message in either case.
+        for target in (saved.id, "latest"):
+            for message, stdin in (("", ""), ("-", " \t\n")):
+                with self.subTest(target=target, message=message):
+                    self.assertEqual(
+                        (
+                            self._run("send", target, message, stdin=stdin),
+                            self._snapshot(),
+                        ),
+                        ((2, "", "sessions: empty steering message\n"), before),
+                    )
+
 
 if __name__ == "__main__":
     unittest.main()
