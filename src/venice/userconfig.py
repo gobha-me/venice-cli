@@ -34,7 +34,7 @@ def _default_doc() -> dict:
 # --------------------------------------------------------------------------- #
 # Read / write
 # --------------------------------------------------------------------------- #
-def load_config() -> dict:
+def load_config(*, parse_float=float) -> dict:
     """Read config.json tolerantly. Missing or malformed -> a fresh default doc
     plus a one-line stderr warning. NEVER raises -- this runs at the top of every
     command, so a broken file must degrade to "no defaults", not a crash."""
@@ -45,8 +45,9 @@ def load_config() -> dict:
         doc = json.loads(
             p.read_text(encoding="utf-8"),
             parse_constant=_numeric.reject_json_constant,
+            parse_float=parse_float,
         )
-    except (OSError, ValueError) as e:
+    except (OSError, ValueError, ArithmeticError) as e:
         print(f"warning: ignoring unreadable {p}: {e}", file=sys.stderr)
         return _default_doc()
     if not isinstance(doc, dict):
@@ -843,7 +844,7 @@ def rows_for(command: str) -> dict:
     return mapping
 
 
-def apply_defaults(args, command: str, doc=None) -> None:
+def apply_defaults(args, command: str, doc=None, *, coercers=None) -> None:
     """Fill config-backed defaults onto `args`, but only where the dest is still
     None (so an explicit CLI flag always wins -- mirrors image._resolve_preset).
     Never raises: a bad config value is warned about and skipped.
@@ -852,6 +853,8 @@ def apply_defaults(args, command: str, doc=None) -> None:
     ``dest -> exact dotted config key``. Values already supplied by the CLI, a
     restored session, or an environment layer are not config-sourced and are
     therefore absent from the map.
+
+    ``coercers`` can override value conversion by config key for this invocation.
     """
     if doc is None:
         doc = load_config()
@@ -860,6 +863,7 @@ def apply_defaults(args, command: str, doc=None) -> None:
         sources = {}
         args._config_sources = sources
     mapping = rows_for(command)
+    coercers = coercers or {}
     for key, (dest, coerce) in mapping.items():
         if not hasattr(args, dest):
             continue  # this command doesn't declare the flag
@@ -869,7 +873,7 @@ def apply_defaults(args, command: str, doc=None) -> None:
         if raw is None:
             continue
         try:
-            setattr(args, dest, coerce(raw))
+            setattr(args, dest, coercers.get(key, coerce)(raw))
             sources[dest] = source
         except (TypeError, ValueError) as e:
             # Include the coercer's message: for a `choices=` key that is the

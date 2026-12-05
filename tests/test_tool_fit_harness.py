@@ -1,0 +1,807 @@
+"""Offline tests for the on-demand tool-fit harness (#280)."""
+import contextlib
+import importlib.util
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from scripts.tool_fit import run as tool_fit
+from venice import cli
+from venice.client import VeniceClient
+from venice.commands import chat
+
+
+needs_yaml = unittest.skipUnless(importlib.util.find_spec("yaml"), "PyYAML not installed")
+
+TASKS = [
+    {
+        "id": "images",
+        "description": "Export product images in batches.",
+        "success_hint": "Save each view with a transparent background.",
+    },
+    {
+        "id": "documents",
+        "description": "Find the design archive.",
+        "success_hint": "Identify a searchable project folder.",
+    },
+    {
+        "id": "code",
+        "description": "Rename a shared helper.",
+        "success_hint": "Update every caller.",
+    },
+]
+
+
+def answer(can_do, *, missing=(), time_savers=()):
+    return {
+        "can_do": can_do,
+        "missing_tools": [{"key": key, "summary": summary} for key, summary in missing],
+        "time_savers": [{"key": key, "summary": summary} for key, summary in time_savers],
+    }
+
+
+class TestToolFitHarness(unittest.TestCase):
+    def setUp(self):
+        workspace = tempfile.TemporaryDirectory()
+        self.addCleanup(workspace.cleanup)
+        self.tasks = Path(workspace.name) / "tasks.yaml"
+        self.tasks.write_text(json.dumps(TASKS), encoding="utf-8")
+        self.output = Path(workspace.name) / "reports"
+        self.answers = {
+            "code": answer("yes"),
+            "images": answer(
+                "no",
+                missing=[("batch-image-export", "Export each view in one request.")],
+                time_savers=[("offline-preview", "Inspect the output without uploading it.")],
+            ),
+            "documents": answer(
+                "limp",
+                missing=[("archive-reader", "Read the original design files.")],
+                time_savers=[
+                    ("batch-image-export", "Export archived views together."),
+                    ("project-index", "Find the archive in the project index."),
+                ],
+            ),
+        }
+        self.content = None
+        self.issues = []
+        self.commands = []
+        self.failure = None
+        self.usage = {"prompt_tokens": 200, "completion_tokens": 50}
+
+    def run_command(self, command, *, input=None, **kwargs):
+        self.commands.append((command, input))
+        program = Path(command[0]).name
+        if program == self.failure:
+            raise subprocess.CalledProcessError(17, command)
+        if program == "gh" and command[1] == "api":
+            body = "".join(json.dumps(issue, ensure_ascii=False) + "\n" for issue in self.issues)
+        elif program == "venice" and command[1] == "chat":
+            body = json.dumps({
+                "final": self.content if self.content is not None else json.dumps(self.answers),
+                "model": "test-model",
+                "tools": ["mcp_docs_search", "venice_web_search", "read_file"],
+                "tools_by_command": {
+                    "venice chat --tools": ["mcp_docs_search", "venice_web_search"],
+                    "venice code": ["read_file"],
+                },
+                "tool_notes_by_command": {
+                    "venice chat --tools": "Citations are off. Enable `--web-citations` to request source URLs.",
+                },
+                "cost_upper_bound_usd": 0.20,
+                "effective_max_spend_usd": 0.22,
+                "usage": self.usage,
+            })
+        else:
+            self.fail(f"unexpected subprocess command: {command}")
+        return subprocess.CompletedProcess(command, 0, stdout=body)
+
+    def run_harness(self, *options, tasks=True):
+        args = ["--output-dir", str(self.output), "--max-spend", "0.25"]
+        if tasks:
+            args.extend(["--tasks", str(self.tasks)])
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(tool_fit.subprocess, "run", side_effect=self.run_command), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            status = tool_fit.main([*args, *options])
+        return status, out.getvalue().strip(), err.getvalue()
+
+    def read_report(self, *options, tasks=True):
+        status, out, err = self.run_harness(*options, tasks=tasks)
+        self.assertEqual(status, 0, err)
+        path = Path(out)
+        self.assertEqual(path.parent, self.output)
+        report = json.loads((path / "report.json").read_text(encoding="utf-8"))
+        return path, report
+
+    def test_harness_budget_and_reports_through_chat_cli(self):
+        client = VeniceClient("test-fake-key", base_url="https://venice.example.test")
+        catalog = {"data": [{
+            "id": "probe-model",
+            "model_spec": {
+                "traits": ["default"],
+                "capabilities": {"supportsFunctionCalling": True},
+                "availableContextTokens": 10_000,
+                "pricing": {"input": {"usd": 2}, "output": {"usd": 5}},
+            },
+        }]}
+        completion = {
+            "choices": [{
+                "message": {"content": json.dumps(self.answers)},
+                "finish_reason": "stop",
+            }],
+            "usage": {"prompt_tokens": 200, "completion_tokens": 50},
+        }
+        replies = {("GET", "/models"): catalog, ("POST", "/chat/completions"): completion}
+
+        def request(method, path, **kwargs):
+            return 200, "application/json", json.dumps(replies[(method, path)]).encode("utf-8")
+
+        def run_command(command, *, input=None, **kwargs):
+            if Path(command[0]).name == "gh":
+                return self.run_command(command, input=input, **kwargs)
+            self.assertEqual(Path(command[0]).name, "venice")
+            out = io.StringIO()
+            with mock.patch("sys.stdin", io.StringIO(input)), contextlib.redirect_stdout(out):
+                status = cli.main(command[1:])
+            if status:
+                raise subprocess.CalledProcessError(status, command)
+            return subprocess.CompletedProcess(command, status, stdout=out.getvalue())
+
+        def run_with_cap(cap):
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                status = tool_fit.main([
+                    "--output-dir", str(self.output), "--tasks", str(self.tasks),
+                    "--max-spend", cap, "--max-tokens", "1000",
+                ])
+            return status, out.getvalue().strip(), err.getvalue()
+
+        with mock.patch.object(tool_fit.subprocess, "run", side_effect=run_command), \
+                mock.patch.object(chat, "build_client_from_auth", return_value=client), \
+                mock.patch.object(chat._openai, "import_openai", return_value=object()), \
+                mock.patch.object(chat.userconfig, "load_config", return_value={}), \
+                mock.patch.object(chat._index, "discover_store", return_value=None), \
+                mock.patch.object(client, "request", side_effect=request) as transport:
+            status, out, err = run_with_cap("0.025")
+            self.assertEqual(status, 0, err)
+            path = Path(out)
+            self.assertEqual(path.parent, self.output)
+            report = json.loads((path / "report.json").read_text(encoding="utf-8"))
+            self.assertEqual(report["cost_upper_bound_usd"], 0.025)
+            self.assertEqual(report["effective_max_spend_usd"], 0.025)
+            self.assertAlmostEqual(report["usage"]["billed_total"], 0.00065)
+            self.assertIn("Estimated completion spend $0.00065 USD.",
+                          (path / "report.md").read_text(encoding="utf-8"))
+            self.assertTrue((path / "drafts" / "batch-image-export.md").is_file())
+            self.assertEqual([call.args for call in transport.call_args_list],
+                             [("GET", "/models"), ("POST", "/chat/completions")])
+            posted = transport.call_args.kwargs["json_body"]
+            self.assertEqual(posted["max_tokens"], 1000)
+            self.assertEqual(posted["tool_choice"], "none")
+            self.assertIn(TASKS[0]["success_hint"], posted["messages"][1]["content"])
+
+            for cap in ("0.024999", "0.0249999999999999999"):
+                with self.subTest(cap=cap):
+                    transport.reset_mock()
+                    status, out, err = run_with_cap(cap)
+                    self.assertNotIn(("POST", "/chat/completions"),
+                                     [call.args for call in transport.call_args_list])
+                    self.assertNotEqual(status, 0)
+                    self.assertEqual(out, "")
+                    self.assertIn("--max-spend", err)
+                    self.assertEqual(list(self.output.iterdir()), [path])
+
+    def test_writes_reports_and_one_local_draft_per_new_gap(self):
+        self.issues = [
+            {"title": "Access the archive", "body": "<!-- tool-fit-gap: archive-reader -->"},
+            {"title": "[TOOL-GAP] Offline Preview", "body": None},
+        ]
+        path, report = self.read_report(
+            "--model", "test-model", "--max-tokens", "128", "--mcp", "docs", "--mcp", "search"
+        )
+
+        self.assertEqual(len(self.commands), 2)
+        (issues, _), (chat, prompt) = self.commands
+        self.assertIn("--paginate", issues)
+        self.assertTrue(any("state=open" in arg for arg in issues))
+        self.assertNotIn("--method", issues)
+        self.assertIn("--tool-fit", chat)
+        self.assertIn("--json", chat)
+        for flag, value in (("--max-spend", "0.25"), ("--max-tokens", "128"),
+                            ("--model", "test-model")):
+            self.assertEqual(chat[chat.index(flag) + 1], value)
+        self.assertEqual([chat[i + 1] for i, arg in enumerate(chat) if arg == "--mcp"],
+                         ["docs", "search"])
+        self.assertEqual(chat[-1], "-")
+        self.assertIn("save time", prompt)
+        self.assertIn("Save each view with a transparent background.", prompt)
+
+        self.assertEqual(report["model"], "test-model")
+        self.assertEqual(report["tools"], ["mcp_docs_search", "venice_web_search", "read_file"])
+        self.assertEqual(report["tools_by_command"], {
+            "venice chat --tools": ["mcp_docs_search", "venice_web_search"],
+            "venice code": ["read_file"],
+        })
+        search_note = "Citations are off. Enable `--web-citations` to request source URLs."
+        self.assertEqual(report["tool_notes_by_command"], {"venice chat --tools": search_note})
+        self.assertEqual(report["max_spend_usd"], 0.25)
+        self.assertEqual(report["effective_max_spend_usd"], 0.22)
+        self.assertEqual(report["cost_upper_bound_usd"], 0.20)
+        self.assertEqual(report["usage"]["completion_tokens"], 50)
+        self.assertEqual([(row["id"], row["can_do"]) for row in report["results"]],
+                         [("images", "no"), ("documents", "limp"), ("code", "yes")])
+        self.assertEqual(report["results"][0]["success_hint"],
+                         "Save each view with a transparent background.")
+        self.assertEqual(report["results"][1]["time_savers"], self.answers["documents"]["time_savers"])
+
+        drafts = report["draft_issues"]
+        self.assertCountEqual([draft["key"] for draft in drafts],
+                              ["batch-image-export", "project-index"])
+        self.assertCountEqual([file.name for file in (path / "drafts").iterdir()],
+                              ["batch-image-export.md", "project-index.md"])
+        for draft in drafts:
+            self.assertEqual(draft["labels"], ["tool-gap"])
+            local = (path / "drafts" / (draft["key"] + ".md")).read_text(encoding="utf-8")
+            self.assertIn('labels: ["tool-gap"]', local)
+            self.assertIn(draft["body"], local)
+            self.assertTrue(local.rstrip().endswith("Agent: Codex (gpt-6.2-sol)"))
+        export = next(draft for draft in drafts if draft["key"] == "batch-image-export")
+        self.assertIn("Export each view in one request.", export["body"])
+        self.assertIn("Export archived views together.", export["body"])
+        markdown = (path / "report.md").read_text(encoding="utf-8")
+        self.assertIn("Effective spend cap $0.22 USD. Requested spend cap $0.25 USD.", markdown)
+        self.assertIn(
+            "### `venice chat --tools`\n\n`mcp_docs_search`, `venice_web_search`\n\n" + search_note,
+            markdown,
+        )
+        self.assertIn("### `venice code`\n\n`read_file`\n", markdown)
+        self.assertIn("Save each view with a transparent background.", markdown)
+        self.assertIn("Find the archive in the project index.", markdown)
+        self.assertIn("drafts/batch-image-export.md", markdown)
+
+    def test_all_tasks_practical_without_gaps_still_publish_both_reports(self):
+        self.answers = {task["id"]: answer("yes") for task in TASKS}
+
+        path, report = self.read_report()
+
+        self.assertEqual([Path(command[0]).name for command, _ in self.commands], ["gh", "venice"])
+        self.assertIn("--no-mcp", self.commands[1][0])
+        self.assertEqual(report["results"], [{**task, **answer("yes")} for task in TASKS])
+        self.assertEqual(report["draft_issues"], [])
+        self.assertCountEqual([file.name for file in path.iterdir()], ["report.json", "report.md"])
+        markdown = (path / "report.md").read_text(encoding="utf-8")
+        for task in TASKS:
+            self.assertIn(f"### {task['id']} — yes", markdown)
+        self.assertIn("No new gaps to draft.", markdown)
+        self.assertEqual(markdown.count("None reported."), 2 * len(TASKS))
+
+    def test_existing_issue_with_same_draft_title_suppresses_new_draft(self):
+        self.issues = [{"title": "Tool gap: batch image export", "body": None}]
+
+        path, report = self.read_report()
+
+        self.assertNotIn("batch-image-export", [draft["key"] for draft in report["draft_issues"]])
+        self.assertFalse((path / "drafts" / "batch-image-export.md").exists())
+
+    def test_open_issue_deduplicates_each_gap_it_marks(self):
+        self.issues = [{
+            "title": "Design archive improvements",
+            "body": (
+                "<!-- tool-fit-gap: archive-reader -->\n\n"
+                "Read the original design files.\n\n"
+                "<!-- tool-fit-gap: project-index -->\n\n"
+                "Make the archive discoverable in project search.\n"
+            ),
+        }]
+
+        path, report = self.read_report()
+
+        expected = ["batch-image-export", "offline-preview"]
+        self.assertCountEqual([draft["key"] for draft in report["draft_issues"]], expected)
+        self.assertCountEqual([file.stem for file in (path / "drafts").iterdir()], expected)
+
+    def test_all_tracked_gaps_keep_assessments_without_creating_drafts(self):
+        self.issues = [
+            {"title": "Batch image export", "body": None},
+            {"title": "[Tool-Gap] Offline preview", "body": None},
+            {"title": "Archive and index improvements", "body": (
+                "<!-- tool-fit-gap: archive-reader -->\n\n"
+                "<!-- tool-fit-gap: project-index -->\n"
+            )},
+        ]
+
+        path, report = self.read_report()
+
+        self.assertEqual(report["draft_issues"], [])
+        self.assertCountEqual([file.name for file in path.iterdir()], ["report.json", "report.md"])
+        self.assertEqual(report["results"], [{**task, **self.answers[task["id"]]} for task in TASKS])
+        markdown = (path / "report.md").read_text(encoding="utf-8")
+        self.assertIn("`batch-image-export`", markdown)
+        self.assertIn("No new gaps to draft.", markdown)
+
+    def test_only_live_issue_markers_suppress_drafts(self):
+        self.issues = [{
+            "title": "Access the archive",
+            "body": (
+                "This example shows the issue metadata format.\n\n"
+                "````markdown\n"
+                "<!-- tool-fit-gap: offline-preview -->\n"
+                "```\n"
+                "<!-- tool-fit-gap: project-index -->\n"
+                "````\n\n"
+                "<!-- tool-fit-gap: archive-reader -->\n"
+            ),
+        }]
+
+        path, report = self.read_report()
+
+        expected = ["batch-image-export", "offline-preview", "project-index"]
+        self.assertCountEqual([draft["key"] for draft in report["draft_issues"]], expected)
+        self.assertCountEqual([file.stem for file in (path / "drafts").iterdir()], expected)
+
+    def test_code_example_in_issue_list_does_not_mask_live_gap_marker(self):
+        self.issues = [{
+            "title": "Find projects in the index",
+            "body": (
+                "An example of the issue marker format:\n\n"
+                "- ```markdown\n"
+                "  <!-- tool-fit-gap: archive-reader -->\n"
+                "  ```\n\n"
+                "<!-- tool-fit-gap: project-index -->\n"
+            ),
+        }]
+
+        path, report = self.read_report()
+
+        expected = ["archive-reader", "batch-image-export", "offline-preview"]
+        self.assertCountEqual([draft["key"] for draft in report["draft_issues"]], expected)
+        self.assertCountEqual([file.stem for file in (path / "drafts").iterdir()], expected)
+
+    def test_indented_issue_markers_follow_markdown_code_boundary(self):
+        for indent in range(5):
+            with self.subTest(indent=indent):
+                marker = " " * indent + "<!-- tool-fit-gap: archive-reader -->"
+                self.issues = [{
+                    "title": "Access the archive",
+                    "body": "Need access.\n\n" + marker,
+                }]
+
+                path, report = self.read_report()
+
+                expect_draft = indent == 4
+                self.assertEqual("archive-reader" in {row["key"] for row in report["draft_issues"]},
+                                 expect_draft)
+                self.assertEqual((path / "drafts" / "archive-reader.md").exists(), expect_draft)
+
+    def test_inline_issue_marker_deduplicates_but_inline_code_example_does_not(self):
+        self.issues = [{
+            "title": "Design archive access",
+            "body": (
+                "Track access to the archive. <!-- tool-fit-gap: archive-reader -->\n\n"
+                "A separate issue could use `<!-- tool-fit-gap: project-index -->`.\n"
+            ),
+        }]
+
+        path, report = self.read_report()
+
+        expected = ["batch-image-export", "offline-preview", "project-index"]
+        self.assertCountEqual([draft["key"] for draft in report["draft_issues"]], expected)
+        self.assertCountEqual([file.stem for file in (path / "drafts").iterdir()], expected)
+
+    def test_unicode_line_separators_in_open_issues_do_not_break_deduplication(self):
+        self.issues = [
+            {"title": "Tool gap: batch\u0085image export", "body": None},
+            {"title": "Access the archive",
+             "body": "Legacy archive.\u2028<!-- tool-fit-gap: archive-reader -->"},
+        ]
+
+        path, report = self.read_report()
+
+        self.assertCountEqual([draft["key"] for draft in report["draft_issues"]],
+                              ["offline-preview", "project-index"])
+        self.assertCountEqual([file.name for file in (path / "drafts").iterdir()],
+                              ["offline-preview.md", "project-index.md"])
+
+    def test_issue_template_comment_does_not_suppress_new_gap(self):
+        self.issues = [{
+            "title": "Design archive discussion",
+            "body": (
+                "<!-- Issue template example. Copy this marker only when the issue covers the gap.\n"
+                "<!-- tool-fit-gap: archive-reader -->\n\n"
+                "This issue discusses where design files are stored.\n\n"
+                "<!-- tool-fit-gap: project-index -->\n"
+            ),
+        }]
+
+        path, report = self.read_report()
+
+        self.assertCountEqual([draft["key"] for draft in report["draft_issues"]],
+                              ["archive-reader", "batch-image-export", "offline-preview"])
+        self.assertTrue((path / "drafts" / "archive-reader.md").is_file())
+        self.assertFalse((path / "drafts" / "project-index.md").exists())
+
+    def test_default_seed_tasks_cover_code_assets_mcp_and_search(self):
+        tasks = tool_fit.load_tasks(tool_fit.HERE / "tasks.yaml")
+        self.answers = {task["id"]: answer("yes") for task in tasks}
+
+        with mock.patch.dict(sys.modules, {"yaml": None}):
+            path, report = self.read_report(tasks=False)
+
+        self.assertEqual(len(report["results"]), 10)
+        self.assertEqual({row["id"].split("-", 1)[0] for row in report["results"]},
+                         {"code", "asset", "mcp", "search"})
+        self.assertTrue(all(row["description"] and row["success_hint"] for row in report["results"]))
+        self.assertEqual(report["draft_issues"], [])
+        self.assertFalse((path / "drafts").exists())
+        self.assertIn("--no-mcp", self.commands[1][0])
+
+    @needs_yaml
+    def test_yaml_tasks_allow_an_explicit_override_of_merged_defaults(self):
+        self.tasks.write_text(
+            "- <<: {description: Default description., success_hint: Update every caller.}\n"
+            "  id: code\n"
+            "  description: >-\n"
+            "    Rename a shared\n"
+            "    helper.\n",
+            encoding="utf-8",
+        )
+        self.answers = {"code": answer("yes")}
+
+        _, report = self.read_report()
+
+        self.assertEqual(report["results"], [{**TASKS[2], **answer("yes")}])
+        _, prompt = self.commands[1]
+        self.assertIn(TASKS[2]["description"], prompt)
+        self.assertIn(TASKS[2]["success_hint"], prompt)
+
+    @needs_yaml
+    def test_duplicate_yaml_fields_stop_before_subprocesses(self):
+        fields = {
+            "explicit": '- id: original\n  "id": code\n  description: Rename a helper.\n',
+            "merged": (
+                "- id: code\n"
+                "  <<:\n"
+                "    description: Rename a helper.\n"
+                "    description: Create a helper.\n"
+            ),
+        }
+        self.answers = {"code": answer("yes")}
+        for case, source in fields.items():
+            with self.subTest(case=case):
+                self.tasks.write_text(
+                    source + "  success_hint: Update every caller.\n", encoding="utf-8",
+                )
+
+                status, out, err = self.run_harness()
+
+                self.assertEqual(self.commands, [])
+                self.assertEqual(status, 1)
+                self.assertEqual(out, "")
+                self.assertIn("duplicate mapping key", err)
+                self.assertFalse(self.output.exists())
+
+    def test_invalid_task_lists_stop_before_subprocesses(self):
+        cases = {
+            "empty": ("[]", "nonempty YAML list"),
+            "malformed": ("- id: [\n", "YAML"),
+            "duplicate": (json.dumps(TASKS + TASKS), "invalid or duplicate id"),
+            "missing hint": (
+                json.dumps([{"id": "images", "description": "Export product images."}]),
+                "requires nonempty id, description, and success_hint",
+            ),
+        }
+        for name, (bad_tasks, error) in cases.items():
+            with self.subTest(name=name):
+                self.tasks.write_text(bad_tasks, encoding="utf-8")
+                status, out, err = self.run_harness()
+                self.assertEqual(status, 1)
+                self.assertEqual(out, "")
+                self.assertIn("tool-fit:", err)
+                self.assertIn(error, err)
+                self.assertEqual(self.commands, [])
+                self.assertFalse(self.output.exists())
+
+    def test_duplicate_fields_in_task_stop_before_subprocesses(self):
+        self.tasks.write_text(
+            '[{"id": "original", "id": "replacement", "description": "Find the guide.", '
+            '"success_hint": "Locate the authoritative source."}]',
+            encoding="utf-8",
+        )
+        self.answers = {"replacement": answer("yes")}
+
+        status, out, err = self.run_harness()
+
+        programs = [Path(command[0]).name for command, _ in self.commands]
+        self.assertEqual(programs, [], "an ambiguous task must fail before either subprocess")
+        self.assertEqual(status, 1, err)
+        self.assertEqual(out, "")
+        self.assertIn("tool-fit:", err)
+        self.assertFalse(self.output.exists())
+
+    def test_task_text_must_be_writable_in_utf8_before_inference(self):
+        task = {**TASKS[2], "description": "Rename the café menu helper. \U0001f4dd"}
+        self.answers = {task["id"]: answer("yes")}
+        self.tasks.write_text(json.dumps([task]), encoding="utf-8")
+
+        path, report = self.read_report()
+
+        markdown = path / "report.md"
+        self.assertEqual(report["results"][0]["description"], task["description"])
+        self.assertIn(task["description"], markdown.read_text(encoding="utf-8"))
+        previous_markdown = markdown.read_bytes()
+
+        task["description"] += "\ud83d"
+        self.tasks.write_text(json.dumps([task]), encoding="utf-8")
+        self.commands.clear()
+
+        status, out, err = self.run_harness()
+
+        self.assertNotEqual(status, 0, err)
+        self.assertEqual(out, "")
+        self.assertEqual(list(self.output.iterdir()), [path])
+        self.assertEqual(markdown.read_bytes(), previous_markdown)
+        programs = [Path(command[0]).name for command, _ in self.commands]
+        self.assertEqual(programs, [], "invalid Unicode must fail before the paid completion")
+
+    def test_invalid_budget_is_rejected_before_subprocesses(self):
+        for options in (("--max-spend", "0"), ("--max-spend", "nan"),
+                        ("--max-spend", "inf"), ("--max-tokens", "0")):
+            with self.subTest(options=options), self.assertRaises(SystemExit) as caught:
+                self.run_harness(*options)
+            self.assertEqual(caught.exception.code, 2)
+        self.assertEqual(self.commands, [])
+        self.assertFalse(self.output.exists())
+
+    def test_output_path_that_is_a_file_stops_before_subprocesses(self):
+        self.output.write_text("existing file", encoding="utf-8")
+
+        status, out, err = self.run_harness()
+
+        self.assertEqual(status, 1, err)
+        self.assertEqual(out, "")
+        self.assertIn(str(self.output), err)
+        self.assertEqual(self.commands, [])
+        self.assertEqual(self.output.read_text(encoding="utf-8"), "existing file")
+
+    def test_unwritable_report_directory_stops_before_paid_probe(self):
+        self.output.mkdir()
+        mkdir = os.mkdir
+
+        def deny_report_directory_creation(path, *args, **kwargs):
+            if self.output in Path(path).parents:
+                raise PermissionError("report directory is unwritable")
+            return mkdir(path, *args, **kwargs)
+
+        with mock.patch.object(os, "mkdir", side_effect=deny_report_directory_creation):
+            status, out, err = self.run_harness()
+
+        self.assertEqual(status, 1, err)
+        self.assertEqual(out, "")
+        self.assertIn("report directory is unwritable", err)
+        self.assertEqual(list(self.output.iterdir()), [])
+        self.assertNotIn("venice", [Path(command[0]).name for command, _ in self.commands],
+                         "the harness must detect the unusable output directory before inference")
+
+    def test_invalid_model_answers_do_not_publish_reports(self):
+        valid = json.dumps(self.answers)
+        cases = {
+            "truncated JSON": valid[:-1],
+            "missing task": json.dumps({"code": self.answers["code"], "images": self.answers["images"]}),
+            "extra task": json.dumps({**self.answers, "extra": answer("yes")}),
+            "duplicate task": '{"code": {}, ' + valid[1:],
+            "duplicate answer field": valid.replace(
+                '"can_do": "yes"', '"can_do": "no", "can_do": "yes"', 1,
+            ),
+            "duplicate capability identity": valid.replace(
+                '"key": "batch-image-export"',
+                '"key": "project-index", "key": "batch-image-export"', 1,
+            ),
+            "duplicate capability summary": valid.replace(
+                '"summary": "Export each view in one request."',
+                '"summary": "Different capability", "summary": "Export each view in one request."',
+                1,
+            ),
+            "invalid status": json.dumps({**self.answers, "code": answer("maybe")}),
+            "missing answer field": json.dumps({
+                **self.answers, "code": {"can_do": "yes", "missing_tools": []},
+            }),
+            "extra answer field": json.dumps({
+                **self.answers, "code": {**answer("yes"), "notes": "Looks good."},
+            }),
+            "non-array gaps": json.dumps({
+                **self.answers, "code": {**answer("no"), "missing_tools": {}},
+            }),
+            "invalid capability key": json.dumps({
+                **self.answers, "code": answer("no", missing=[("../outside", "Missing capability.")]),
+            }),
+            "blank capability summary": json.dumps({
+                **self.answers, "code": answer("limp", time_savers=[("index", " \n ")]),
+            }),
+        }
+        for name, content in cases.items():
+            with self.subTest(name=name):
+                self.content = content
+                status, out, err = self.run_harness()
+                self.assertEqual(status, 1)
+                self.assertEqual(out, "")
+                self.assertIn("tool-fit:", err)
+                self.assertEqual(list(self.output.iterdir()), [])
+
+    def test_capability_key_length_boundary_preserves_published_draft(self):
+        key = "export-" + "a" * 73
+        summary = "Export the complete image set."
+        self.answers["code"] = answer("limp", time_savers=[(key, summary)])
+
+        path, report = self.read_report()
+
+        self.assertIn(key, {draft["key"] for draft in report["draft_issues"]})
+        draft = path / "drafts" / f"{key}.md"
+        self.assertIn(summary, draft.read_text(encoding="utf-8"))
+        previous_draft = draft.read_bytes()
+
+        self.answers["code"] = answer("limp", time_savers=[(key + "a", summary)])
+        status, out, err = self.run_harness()
+
+        self.assertEqual(status, 1, err)
+        self.assertEqual(out, "")
+        self.assertIn("invalid time_savers", err)
+        self.assertEqual(list(self.output.iterdir()), [path])
+        self.assertEqual(draft.read_bytes(), previous_draft)
+
+    def test_unwritable_model_text_keeps_previous_report_and_drafts(self):
+        path, _ = self.read_report()
+        previous_files = {file: file.read_bytes() for file in path.rglob("*") if file.is_file()}
+        # The escaped surrogate survives JSON decoding but cannot appear in a UTF-8 report.
+        self.answers["code"] = answer("limp", time_savers=[("code-preview", "Preview \ud83d")])
+        self.commands.clear()
+
+        status, out, err = self.run_harness()
+
+        self.assertEqual(status, 1, err)
+        self.assertEqual(out, "")
+        self.assertIn("tool-fit:", err)
+        self.assertEqual([Path(command[0]).name for command, _ in self.commands], ["gh", "venice"])
+        self.assertEqual(list(self.output.iterdir()), [path])
+        files = {file: file.read_bytes() for file in path.rglob("*") if file.is_file()}
+        self.assertEqual(files, previous_files)
+
+    def test_fenced_model_answer_preserves_summary_as_literal_text(self):
+        summary = "Review these examples:\n\n# heading\n[link](https://example.invalid)"
+        self.answers["code"] = answer("limp", time_savers=[("code-preview", summary)])
+        self.content = f"```json\n{json.dumps(self.answers, indent=2)}\n```"
+
+        path, report = self.read_report()
+
+        code = next(row for row in report["results"] if row["id"] == "code")
+        self.assertEqual(code["time_savers"], [{"key": "code-preview", "summary": summary}])
+        markdown = (path / "report.md").read_text(encoding="utf-8")
+        self.assertIn("\n      # heading\n      [link](https://example.invalid)\n", markdown)
+        draft = (path / "drafts" / "code-preview.md").read_text(encoding="utf-8")
+        self.assertIn("\n    code — Review these examples: # heading [link](https://example.invalid)\n",
+                      draft)
+
+    def test_accepts_fenced_model_answer_with_crlf_line_endings(self):
+        assessment = json.dumps(self.answers, indent=2).replace("\n", "\r\n")
+        self.content = f"```json\r\n{assessment}\r\n```"
+
+        path, report = self.read_report()
+
+        self.assertEqual([row["can_do"] for row in report["results"]], ["no", "limp", "yes"])
+        self.assertTrue((path / "drafts" / "batch-image-export.md").is_file())
+
+    def test_failed_subprocess_does_not_publish_reports_or_retry(self):
+        for program, expected_calls in (("gh", ["gh"]), ("venice", ["gh", "venice"])):
+            with self.subTest(program=program):
+                self.failure = program
+                self.commands.clear()
+                status, out, err = self.run_harness()
+                self.assertEqual(status, 1)
+                self.assertEqual(out, "")
+                self.assertIn(program, err)
+                self.assertEqual([Path(command[0]).name for command, _ in self.commands],
+                                 expected_calls)
+                self.assertEqual(list(self.output.iterdir()), [])
+
+    def test_invalid_issue_listing_stops_before_paid_probe(self):
+        self.issues = [
+            {"title": "Access the archive", "body": "<!-- tool-fit-gap: archive-reader -->"},
+            {"title": None, "body": None},
+        ]
+
+        status, out, err = self.run_harness()
+
+        self.assertEqual([Path(command[0]).name for command, _ in self.commands], ["gh"])
+        self.assertEqual(status, 1)
+        self.assertEqual(out, "")
+        self.assertIn("tool-fit:", err)
+        self.assertEqual(list(self.output.iterdir()), [])
+
+    def test_failed_draft_write_preserves_previously_published_report(self):
+        path, _ = self.read_report()
+        previous_files = {file: file.read_bytes() for file in path.rglob("*") if file.is_file()}
+        self.answers["code"] = answer("limp")
+        write_text = Path.write_text
+
+        def fail_draft_write(file, *args, **kwargs):
+            if file.name == "project-index.md":
+                raise OSError("draft write failed")
+            return write_text(file, *args, **kwargs)
+
+        with mock.patch.object(Path, "write_text", new=fail_draft_write):
+            status, out, err = self.run_harness()
+
+        self.assertEqual(status, 1)
+        self.assertEqual(out, "")
+        self.assertIn("draft write failed", err)
+        self.assertEqual(list(self.output.iterdir()), [path])
+        self.assertEqual({file: file.read_bytes() for file in path.rglob("*") if file.is_file()},
+                         previous_files)
+
+    def test_successive_runs_keep_separate_reports_and_drafts(self):
+        first, _ = self.read_report()
+        first_files = {file: file.read_bytes() for file in first.rglob("*") if file.is_file()}
+        self.answers = {task["id"]: answer("yes") for task in TASKS}
+
+        second, report = self.read_report()
+
+        self.assertNotEqual(first, second)
+        self.assertCountEqual(self.output.iterdir(), [first, second])
+        self.assertEqual(report["draft_issues"], [])
+        self.assertFalse((second / "drafts").exists())
+        self.assertIn("No new gaps to draft.", (second / "report.md").read_text(encoding="utf-8"))
+        self.assertEqual({file: file.read_bytes() for file in first.rglob("*") if file.is_file()},
+                         first_files)
+
+    def test_overlapping_runs_publish_only_their_own_reports_and_drafts(self):
+        run_command = self.run_command
+        second_answers = {task["id"]: answer("yes") for task in TASKS}
+        second_answers["code"] = answer(
+            "limp", time_savers=[("rename-preview", "Preview the rename.")],
+        )
+        second_path = None
+
+        def interleave(command, **kwargs):
+            nonlocal second_path
+            if Path(command[0]).name == "venice":
+                with mock.patch.object(self, "run_command", run_command), \
+                        mock.patch.object(self, "answers", second_answers):
+                    second_path, _ = self.read_report("--max-spend", "0.50")
+            return run_command(command, **kwargs)
+
+        with mock.patch.object(self, "run_command", interleave):
+            first_path, first_report = self.read_report()
+
+        self.assertIsNotNone(second_path)
+        self.assertCountEqual(self.output.iterdir(), [first_path, second_path])
+        self.assertEqual(first_report["max_spend_usd"], 0.25)
+        second_report = json.loads((second_path / "report.json").read_text(encoding="utf-8"))
+        self.assertEqual(second_report["max_spend_usd"], 0.50)
+        for path, report, expected in (
+            (first_path, first_report, ["batch-image-export", "offline-preview", "archive-reader", "project-index"]),
+            (second_path, second_report, ["rename-preview"]),
+        ):
+            with self.subTest(path=path):
+                self.assertCountEqual([draft["key"] for draft in report["draft_issues"]], expected)
+                self.assertCountEqual([file.stem for file in (path / "drafts").iterdir()], expected)
+                markdown = (path / "report.md").read_text(encoding="utf-8")
+                for key in expected:
+                    self.assertIn(f"drafts/{key}.md", markdown)
+
+    def test_reports_and_drafts_publish_when_completion_usage_is_missing(self):
+        self.usage = None
+
+        path, report = self.read_report()
+
+        self.assertIsNone(report["usage"])
+        self.assertEqual(report["cost_upper_bound_usd"], 0.20)
+        self.assertEqual(report["effective_max_spend_usd"], 0.22)
+        self.assertIn("Completion spend unavailable.",
+                      (path / "report.md").read_text(encoding="utf-8"))
+        self.assertTrue((path / "drafts" / "archive-reader.md").is_file())

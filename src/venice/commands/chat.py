@@ -16,23 +16,30 @@ import json
 import os
 import sys
 import time
+from decimal import ROUND_CEILING, Decimal, localcontext
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Optional
 
-from .. import _numeric, auth, userconfig
-from ..client import build_client_from_auth
+from .. import _numeric, _redact, auth, config, userconfig
+from ..client import VeniceAPIError, build_client_from_auth
 from . import (
     _agent,
+    _code,
     _compact,
     _context_archive,
+    _index,
     _mcp,
     _mcp_client,
     _models,
     _openai,
     _persona,
     _repl,
+    _review,
     _session,
+    _shared,
 )
+from . import code as _code_command
 
 # Named so `defaults.chat.web_search` can be validated against the same set the
 # CLI enforces, rather than only argparse seeing it. (#57)
@@ -182,6 +189,14 @@ def register(subparsers) -> None:
     # --- Agent / tool calling (#15) ---
     ag = p.add_argument_group("Agent / tools")
     ag.add_argument(
+        "--tool-fit", action="store_true",
+        help="Ask one model turn to assess the chat and coding tool schemas without "
+        "running tools. Requires the OpenAI SDK, a message, --max-spend (total USD), "
+        "and --max-tokens. "
+        "Search schemas follow chat and code web-search settings. Include video with "
+        "defaults.code.assets=true or select it with --tool venice_video.",
+    )
+    ag.add_argument(
         "--tools", "--agent", action="store_true", dest="tools", default=None,
         help="Let the model call venice's own tools (image/tts/sfx/music/upscale/"
         "bg-remove/chat) in a loop. Requires a function-calling model; degrades to "
@@ -197,12 +212,12 @@ def register(subparsers) -> None:
         "(default: 8; 0 = unlimited, run until the model stops).",
     )
     ag.add_argument(
-        "--max-spend", type=_numeric.non_negative_float, default=None, metavar="USD",
+        "--max-spend", type=_numeric.non_negative_decimal, default=None, metavar="USD",
         help="Per-call auto-approve cap for paid tools (default: $0.10 / "
         "$VENICE_MCP_MAX_SPEND). Over-cap calls prompt on a TTY.",
     )
     ag.add_argument(
-        "--session-max-spend", type=_numeric.finite_float, default=None, metavar="USD",
+        "--session-max-spend", type=_numeric.finite_decimal, default=None, metavar="USD",
         dest="session_max_spend",
         help="Cap total chat-completion spend for this session (#66). Meters the "
         "model's own calls (not just paid tools) from server token usage; at the "
@@ -475,8 +490,27 @@ def _run(args) -> int:
         print(f"chat: {e}", file=sys.stderr)
         return 2
     _session.apply_to_args(args, session, "chat")
-    userconfig.apply_defaults(args, "chat")
+    tool_fit = getattr(args, "tool_fit", False)
+    if tool_fit:
+        userconfig.apply_defaults(
+            args, "chat", userconfig.load_config(parse_float=Decimal),
+            coercers={"max_spend": _numeric.non_negative_decimal,
+                      "session_max_spend": _numeric.finite_decimal},
+        )
+    else:
+        userconfig.apply_defaults(args, "chat")
+        for key in ("max_spend", "session_max_spend"):
+            value = getattr(args, key, None)
+            if isinstance(value, Decimal):
+                setattr(args, key, float(value))
     userconfig.apply_literals(args, compact_loss_policy="aggressive")
+    if tool_fit:
+        message = _resolve_message(args)
+        if (not message or not message.strip() or session is not None
+                or _agent.wants_interactive(args, message)):
+            print("chat: --tool-fit requires a one-shot message", file=sys.stderr)
+            return 2
+        return _run_tool_fit(args, message)
     # These are tools, so each opt-in implies the agent loop.
     if (getattr(args, "shell", None) or getattr(args, "memory", None)
             or getattr(args, "browser", None)) \
@@ -553,11 +587,13 @@ def _tools_for(args, client, models, model):
     requested ``--tool`` subset is invalid. Prints the same capability notes the
     one-shot path always did.
     """
+    tool_fit = getattr(args, "tool_fit", False)
     ok, rc = _agent.check_function_calling(
         models, model, label=PROFILE.name,
-        degraded_tail="running without tools",
+        degraded_tail=("--tool-fit needs a function-calling model (pass --model)"
+                       if tool_fit else "running without tools"),
         unverified_tail="attempting tools",
-        degrade=PROFILE.degrade_to_chat,
+        degrade=PROFILE.degrade_to_chat and not tool_fit,
     )
     if not ok:
         return None, rc  # degrade_to_chat -> (None, None): caller falls through to plain chat
@@ -590,12 +626,17 @@ def _tools_for(args, client, models, model):
             getattr(args, "browser_private_host", None) or [])
         browser_private_ranges = list(bpol["private_ranges"]) + list(
             getattr(args, "browser_private_range", None) or [])
+    only = set(args.tool) if args.tool else None
+    if tool_fit and only is not None:
+        # Keep default schemas for availability diagnostics and admit explicitly
+        # selected registry extras. The probe validates the full subset after merging.
+        only = {spec.name for spec in _agent._BUILTINS} | _agent.select(names=only)
     try:
         tools = _agent.builtin_tools(
             client,
             max_spend=args.max_spend,
             output_dir=str(args.output) if args.output else None,
-            only=set(args.tool) if args.tool else None,
+            only=only,
             config=doc,  # #58: honor defaults.<cmd>.* in tools
             shell=shell_on,
             shell_root=os.getcwd(),
@@ -612,6 +653,8 @@ def _tools_for(args, client, models, model):
     except ValueError as e:
         print(f"chat: {e}", file=sys.stderr)
         return None, 2
+    if tool_fit and _index.discover_store(None) is None:
+        tools = [tool for tool in tools if tool.name not in {"project_search", "reindex"}]
     return tools, None
 
 
@@ -672,6 +715,309 @@ def _tools_session(args, client, models, model):
                 file=sys.stderr,
             )
         yield tools + remote, None
+
+
+def _tool_fit_tier_quote(pricing, context, max_tokens, *, base_pricing=None) -> Optional[Decimal]:
+    read_rate = _agent._usd_per_million_tokens
+    coerce = _numeric.non_negative_decimal
+    input_rate = read_rate(pricing, "input", coerce=coerce)
+    output_rate = read_rate(pricing, "output", coerce=coerce)
+    if input_rate is None or output_rate is None:
+        return None
+    for key in ("cache_input", "cache_write", "cache_write_1h"):
+        rates = pricing if key in pricing else base_pricing
+        rate = read_rate(rates, key, coerce=coerce)
+        if rate is None and rates is not None and key in rates:
+            raise ValueError(f"invalid catalog pricing for {key}")
+        if rate is not None:
+            input_rate = max(input_rate, rate)
+    # Round upward if the calculation exceeds the decimal context's precision.
+    with localcontext() as decimal_context:
+        decimal_context.rounding = ROUND_CEILING
+        return (context * input_rate + max_tokens * output_rate) / 1_000_000
+
+
+def _tool_fit_token_limit(value) -> Optional[int]:
+    """Read a catalog numeric limit as the greatest allowed whole token count."""
+    if type(value) not in (int, float, Decimal) or value < 0:
+        return None
+    try:
+        return int(value)
+    except (OverflowError, ValueError):
+        return None
+
+
+def _tool_fit_quote(models, model, max_tokens) -> Optional[Decimal]:
+    """Reserve the full input window plus the requested output at catalog rates."""
+    for entry in models or ():
+        if isinstance(entry, dict) and entry.get("id") == model:
+            spec = entry.get("model_spec")
+            break
+    else:
+        return None
+    if not isinstance(spec, dict):
+        return None
+    context = _tool_fit_token_limit(spec.get("availableContextTokens"))
+    if not context:
+        return None
+    pricing = spec.get("pricing")
+    if not isinstance(pricing, dict):
+        return None
+    if "extended" not in pricing:
+        return _tool_fit_tier_quote(pricing, context, max_tokens)
+
+    extended = pricing["extended"]
+    if not isinstance(extended, dict):
+        return None
+    threshold = _tool_fit_token_limit(extended.get("context_token_threshold"))
+    if threshold is None:
+        return None
+    base_quote = _tool_fit_tier_quote(pricing, min(context, threshold), max_tokens)
+    if base_quote is None or context <= threshold:
+        return base_quote
+
+    # Above the threshold the extended rates apply to the entire completion.
+    extended_quote = _tool_fit_tier_quote(extended, context, max_tokens, base_pricing=pricing)
+    if extended_quote is None:
+        return None
+    return max(base_quote, extended_quote)
+
+
+def _tool_fit_coding_tools(code_args, client, models, doc):
+    root = os.path.realpath(code_args.root or os.environ.get(config.ENV_CODE_ROOT) or os.getcwd())
+    if not os.path.isdir(root):
+        print(f"chat tool-fit: coding root is not a directory: {root}", file=sys.stderr)
+        return []
+
+    code_model, rc = _models.resolve_model(
+        code_args.model, models, label="chat tool-fit", noun="coding model",
+        config_key="defaults.code.model",
+    )
+    if rc is not None:
+        return []
+    ok, _ = _agent.check_function_calling(
+        models, code_model, label="chat tool-fit",
+        degraded_tail="omitting coding tools",
+        unverified_tail="including coding tools",
+        degrade=False,
+    )
+    if not ok:
+        return []
+
+    auxiliary, rc = _code_command._resolve_auxiliary_models(code_args, models, code_model)
+    if rc is not None:
+        return []
+
+    coding_tools = _code.code_tools(
+        root, client, include_search=True, assets=bool(code_args.assets), config=doc,
+        memory=bool(code_args.planner),
+    )
+
+    # These factories supply schemas only. The probe never invokes the tools.
+    search = None
+    search_model = auxiliary["web_search_model"]
+    if search_model is not None:
+        search = _code.web_search_tool(None, code_model, models=models, search_model=search_model)
+    if code_args.planner or code_args.scout:
+        coding_tools.append(_code.scout_tool(None, code_model, root, client, {}, web_tool=search))
+    if code_args.planner or code_args.spawn:
+        coding_tools.append(_code.spawn_tool(None, code_model, {}, coding_tools))
+    review_model = auxiliary["review_model"]
+    if review_model is not None:
+        coding_tools.append(_review.review_tool(
+            None, review_model, root, client, {}, include_search=True,
+            decorrelated=auxiliary["review_decorrelated"], models=models,
+        ))
+    if search is not None:
+        coding_tools.append(search)
+    if code_args.planner:
+        coding_tools.append(_code.merge_tool([]))
+    return coding_tools
+
+
+def _tool_fit_native_search():
+    def invoke(arguments, *, confirm=False):
+        raise RuntimeError("native chat search is a reference schema for tool-fit")
+
+    return _agent.Tool(
+        _agent.WEB_SEARCH_TOOL_NAME,
+        "Search the web for documentation or answers. See the per-command inventory "
+        "for search and citation settings.",
+        _agent._obj({"query": _agent._p("string", "A question or search phrase.")},
+                    required=["query"]),
+        invoke,
+    )
+
+
+def _tool_fit_tools(args, chat_tools, client, models, model):
+    """Return the probe schemas and the inventory for each command."""
+    chat_tools = {tool.name: tool for tool in chat_tools}
+    search_name = _agent.WEB_SEARCH_TOOL_NAME
+    if (args.web_search in ("on", "auto")
+            and _agent.supports_web_search(models, model) is not False):
+        # Represent chat's native search as a schema. The probe keeps it off on the wire.
+        chat_tools[search_name] = _tool_fit_native_search()
+    doc = userconfig.load_config()
+    code_args = SimpleNamespace(
+        model=None, root=None, assets=None, planner=None, scout=None, spawn=None,
+        web_search=None, web_search_model=None, review=None, review_model=None,
+        compact_loss_policy=None,
+    )
+    userconfig.apply_defaults(code_args, "code", doc)
+    userconfig.apply_literals(code_args, compact_loss_policy="evidence")
+    coding_tools = {
+        tool.name: tool for tool in _tool_fit_coding_tools(code_args, client, models, doc)
+    }
+    archive = _context_archive.archive_tool(_context_archive.ContextArchive())
+    if args.compact_loss_policy == "evidence":
+        chat_tools.setdefault(archive.name, archive)
+    if coding_tools and code_args.compact_loss_policy == "evidence":
+        coding_tools.setdefault(archive.name, archive)
+
+    # Keep one wire schema per name, preserving chat's schema for shared tools.
+    tools = dict(chat_tools)
+    for name, tool in coding_tools.items():
+        tools.setdefault(name, tool)
+    if args.tool:
+        requested = set(args.tool)
+        unavailable = requested.difference(tools)
+        if unavailable:
+            names = ", ".join(sorted(unavailable))
+            available = ", ".join(sorted(tools))
+            raise ValueError(f"tool-fit requested tool(s) unavailable: {names}; "
+                             f"available: {available}")
+        tools = {name: tool for name, tool in tools.items() if name in requested}
+    chat_command, code_command = "venice chat --tools", "venice code"
+    tools_by_command = {
+        chat_command: [name for name in chat_tools if name in tools],
+        code_command: [name for name in coding_tools if name in tools],
+    }
+    tool_notes_by_command = {}
+    if search_name in tools_by_command[chat_command]:
+        citations = ("`--web-citations` is enabled and requests source URLs."
+                     if args.web_citations else
+                     "Citations are off. Enable `--web-citations` to request source URLs.")
+        tool_notes_by_command[chat_command] = (
+            f"`{search_name}` represents native chat search with "
+            f"`--web-search {args.web_search}`. {citations}"
+        )
+    if search_name in tools_by_command[code_command]:
+        tool_notes_by_command[code_command] = (
+            f"`{search_name}` requests citations and includes any returned source URLs."
+        )
+    return tools, tools_by_command, tool_notes_by_command
+
+
+def _run_tool_fit(args, message: str) -> int:
+    if args.max_spend is None or args.max_tokens is None or args.max_tokens <= 0:
+        print("chat: --tool-fit needs --max-spend and a positive --max-tokens", file=sys.stderr)
+        return 2
+    # Chat and code both require the SDK to run the tools being assessed.
+    if _openai.import_openai("chat") is None:
+        return 2
+    try:
+        client = build_client_from_auth()
+        client.get_json_parse_float = Decimal
+        models = _models.catalog(client, "text")
+        model, rc = _models.resolve_model(args.model, models, label="chat", noun="text model")
+        if rc is not None:
+            return rc
+        quote = _tool_fit_quote(models, model, args.max_tokens)
+        if quote is None:
+            print("chat: tool-fit needs catalog pricing and context size to verify spend",
+                  file=sys.stderr)
+            return 1
+        cap, cap_flag = args.max_spend, "--max-spend"
+        session_cap = args.session_max_spend
+        # A negative session cap is uncapped. Zero still blocks paid probes.
+        if session_cap is not None and 0 <= session_cap < cap:
+            cap, cap_flag = session_cap, "--session-max-spend"
+        gate = _mcp.check_spend(quote, confirm=False, max_spend=cap, label="chat tool-fit")
+        if gate is not None:
+            print(f"chat: tool-fit cost bound ${quote} exceeds {cap_flag} ${cap}",
+                  file=sys.stderr)
+            return 1
+
+        with _tools_session(args, client, models, model) as (chat_tools, rc):
+            if chat_tools is None:
+                return rc or 2
+            tools, tools_by_command, tool_notes_by_command = _tool_fit_tools(
+                args, chat_tools, client, models, model,
+            )
+            if not tools:
+                print("chat: tool-fit has no available tool schemas", file=sys.stderr)
+                return 2
+            inventory = (
+                "Assess tasks using the reference tool schemas and this per-command inventory. "
+                "Each command can use only its own listed tools. Treat a required command "
+                "switch or manual handoff as a workaround. Assess the tasks without calling "
+                f"tools.\n{json.dumps(tools_by_command)}"
+            )
+            for command, note in tool_notes_by_command.items():
+                inventory += f"\nFor `{command}`, {note}"
+            # The lean client sends exactly one completion without SDK retries. This
+            # path never dispatches calls, even if the server ignores tool_choice.
+            payload = {
+                "model": model,
+                "messages": [
+                    {"role": "system", "content": inventory},
+                    {"role": "user", "content": message},
+                ],
+                "max_tokens": args.max_tokens,
+                "stream": False,
+                "venice_parameters": {
+                    "include_venice_system_prompt": False,
+                    "enable_web_search": "off",
+                    "enable_web_scraping": False,
+                    "enable_x_search": False,
+                    "strip_thinking_response": True,
+                },
+            }
+            payload["tools"] = _agent.to_openai_tools(list(tools.values()))
+            payload["tool_choice"] = "none"
+            response = client.post_json("/chat/completions", payload)
+    except (auth.AuthError, ValueError) as exc:
+        print(f"chat: {exc}", file=sys.stderr)
+        return 2
+    except VeniceAPIError as exc:
+        print(f"chat: {exc}", file=sys.stderr)
+        return _shared.status_to_exit(exc)
+
+    try:
+        choice = response["choices"][0]
+        reply = choice["message"]
+        content = reply["content"]
+        if (choice.get("finish_reason") == "length" or reply.get("tool_calls")
+                or not isinstance(content, str) or not content.strip()):
+            raise ValueError
+    except (KeyError, IndexError, TypeError, ValueError):
+        print("chat: tool-fit did not return a complete text answer", file=sys.stderr)
+        return 2
+    content = _redact.redact_text(content, client.api_key)
+    if args.json:
+        usage = response.get("usage")
+        usage_report = None
+        if isinstance(usage, dict) and all(
+            type(usage.get(key)) is int and usage[key] >= 0
+            for key in ("prompt_tokens", "completion_tokens")
+        ):
+            ledger = _agent.usage_ledger(args, models, model)
+            pricing = _agent._pricing_for(models, model)
+            extended = pricing.get("extended")
+            # The provider prices the whole completion at the tier of the reported input.
+            if extended is not None and usage["prompt_tokens"] > extended["context_token_threshold"]:
+                ledger.bind_pricing({**pricing, **extended})
+            ledger.record(usage)
+            usage_report = ledger.to_dict()
+        print(json.dumps({"final": content, "model": model, "tools": list(tools),
+                          "tools_by_command": tools_by_command,
+                          "tool_notes_by_command": tool_notes_by_command,
+                          "cost_upper_bound_usd": float(quote),
+                          "effective_max_spend_usd": float(cap), "usage": usage_report},
+                         allow_nan=False))
+    else:
+        print(content)
+    return 0
 
 
 def _run_agent(args, oai, openai, client, models, model, kwargs) -> Optional[int]:

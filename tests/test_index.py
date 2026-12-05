@@ -260,11 +260,18 @@ class TestIncremental(_EngineBase):
 
 
 class TestBuildFailure(_EngineBase):
+    def setUp(self):
+        super().setUp()
+        import openai
+
+        with openai.DefaultHttpxClient(trust_env=False) as client:
+            request = client.build_request("POST", "http://local/v1/embeddings")
+        self.connection_error = openai.APIConnectionError(request=request)
+
     def test_sdk_error_persists_completed_prefix(self):
         # Two files; the embeddings call fails on the SECOND batch (batch=1).
         write(self.root, "a.py", "alpha\n")
         write(self.root, "b.py", "beta\n")
-        import openai as _oai
 
         fake = mock.MagicMock()
         seq = {"n": 0}
@@ -272,7 +279,7 @@ class TestBuildFailure(_EngineBase):
         def _create(**kwargs):
             seq["n"] += 1
             if seq["n"] == 2:
-                raise _oai.APIConnectionError(request=None)
+                raise self.connection_error
             return _Resp([kwargs["input"]] if isinstance(kwargs["input"], str)
                          else list(kwargs["input"]))
 
@@ -292,14 +299,9 @@ class TestBuildFailure(_EngineBase):
     def test_total_failure_writes_no_empty_store(self):
         # The very first batch fails -> nothing completed -> no stray empty index.
         write(self.root, "a.py", "alpha\n")
-        import openai as _oai
 
         fake = mock.MagicMock()
-
-        def _create(**kwargs):
-            raise _oai.APIConnectionError(request=None)
-
-        fake.embeddings.create.side_effect = _create
+        fake.embeddings.create.side_effect = self.connection_error
         with mock.patch("openai.OpenAI", return_value=fake), \
              mock.patch.dict(os.environ, _no_key_env(), clear=True), \
              mock.patch.object(sys, "stderr", io.StringIO()):

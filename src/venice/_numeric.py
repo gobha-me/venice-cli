@@ -2,6 +2,11 @@
 from __future__ import annotations
 
 import math
+from decimal import Decimal, InvalidOperation
+from typing import Union
+
+
+Amount = Union[float, Decimal]
 
 
 def finite_float(value) -> float:
@@ -23,6 +28,28 @@ def non_negative_float(value) -> float:
     if number < 0:
         raise ValueError("must be >= 0")
     return number
+
+
+def finite_decimal(value) -> Decimal:
+    """Validate a finite numeric input while preserving its decimal precision."""
+    try:
+        finite_float(value)
+        return Decimal(str(value))
+    except (InvalidOperation, OverflowError):
+        raise ValueError("must be a finite number") from None
+
+
+def non_negative_decimal(value) -> Decimal:
+    number = finite_decimal(value)
+    if number < 0:
+        raise ValueError("must be >= 0")
+    return number
+
+
+def non_negative_amount(value) -> Amount:
+    if isinstance(value, Decimal):
+        return non_negative_decimal(value)
+    return non_negative_float(value)
 
 
 def reject_json_constant(value: str):

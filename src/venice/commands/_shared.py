@@ -13,6 +13,7 @@ import os
 import stat
 import sys
 from collections.abc import Iterable
+from decimal import Decimal
 from pathlib import Path
 from typing import Callable, List, Optional, Tuple, Union
 
@@ -354,13 +355,16 @@ def print_balance_and_remaining(client, cost: Optional[float], *, show: bool) ->
             pass
 
 
-def over_budget(cost: Optional[float], max_spend: Optional[float]) -> bool:
+def over_budget(cost: Optional[_numeric.Amount], max_spend: Optional[_numeric.Amount]) -> bool:
     if max_spend is None:
         return False
-    cap = _numeric.non_negative_float(max_spend)
+    coerce = _numeric.non_negative_float
+    if isinstance(cost, Decimal) or isinstance(max_spend, Decimal):
+        coerce = _numeric.non_negative_decimal
+    cap = coerce(max_spend)
     if cost is None:
         return True
-    return _numeric.non_negative_float(cost) > cap
+    return coerce(cost) > cap
 
 
 def quote_cost(payload) -> float:
