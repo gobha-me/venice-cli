@@ -266,6 +266,22 @@ class TestToolFitHarness(unittest.TestCase):
         self.assertIn("Find the archive in the project index.", markdown)
         self.assertIn("drafts/batch-image-export.md", markdown)
 
+    def test_all_tasks_practical_without_gaps_still_publish_both_reports(self):
+        self.answers = {task["id"]: answer("yes") for task in TASKS}
+
+        path, report = self.read_report()
+
+        self.assertEqual([Path(command[0]).name for command, _ in self.commands], ["gh", "venice"])
+        self.assertIn("--no-mcp", self.commands[1][0])
+        self.assertEqual(report["results"], [{**task, **answer("yes")} for task in TASKS])
+        self.assertEqual(report["draft_issues"], [])
+        self.assertCountEqual([file.name for file in path.iterdir()], ["report.json", "report.md"])
+        markdown = (path / "report.md").read_text(encoding="utf-8")
+        for task in TASKS:
+            self.assertIn(f"### {task['id']} — yes", markdown)
+        self.assertIn("No new gaps to draft.", markdown)
+        self.assertEqual(markdown.count("None reported."), 2 * len(TASKS))
+
     def test_existing_issue_with_same_draft_title_suppresses_new_draft(self):
         self.issues = [{"title": "Tool gap: batch image export", "body": None}]
 

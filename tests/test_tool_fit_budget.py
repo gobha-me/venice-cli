@@ -457,6 +457,75 @@ class TestToolFitBudget(unittest.TestCase):
         self.assertEqual(json.loads(output)["cost_upper_bound_usd"], 0.212992)
         self.client.post_json.assert_called_once()
 
+    def test_fractional_catalog_limits_use_whole_token_tier_boundary(self):
+        # Exercise the real JSON decoder, where fractional catalog numbers are
+        # Decimal instances. The largest possible whole input count is 32,768.
+        self.spec["availableContextTokens"] = 32768.9
+        self.spec["pricing"]["extended"] = {
+            "context_token_threshold": 32768.1,
+            "input": {"usd": 8},
+            "output": {"usd": 30},
+        }
+        client = VeniceClient("test-fake-key", base_url="https://venice.example.test")
+        self.build_client.return_value = client
+        completion = json.dumps(self.client.post_json.return_value).encode("utf-8")
+
+        def request(method, path, **kwargs):
+            if (method, path) == ("GET", "/models"):
+                return 200, "application/json", json.dumps(
+                    self.client.get_json.return_value,
+                ).encode("utf-8")
+            self.assertEqual((method, path), ("POST", "/chat/completions"))
+            return 200, "application/json", completion
+
+        with mock.patch.object(client, "request", side_effect=request) as transport:
+            # At threshold 32,768.1, every possible prompt is base-priced.
+            status, output, error = self.invoke(
+                "--max-spend", "0.212992", "--max-tokens", "4096",
+            )
+            self.assertEqual(status, 0, error)
+            self.assertEqual(json.loads(output)["cost_upper_bound_usd"], 0.212992)
+            self.assertEqual([call.args for call in transport.call_args_list],
+                             [("GET", "/models"), ("POST", "/chat/completions")])
+            transport.reset_mock()
+
+            # Lower the threshold so exactly one additional whole input token
+            # makes the extended tier reachable. The old cap no longer fits.
+            self.spec["pricing"]["extended"]["context_token_threshold"] = 32767.9
+            status, output, error = self.invoke(
+                "--max-spend", "0.212992", "--max-tokens", "4096",
+            )
+            self.assertNotEqual(status, 0)
+            self.assertEqual(output, "")
+            self.assertIn("--max-spend", error)
+            self.assertEqual([call.args for call in transport.call_args_list],
+                             [("GET", "/models")])
+            transport.reset_mock()
+
+            status, output, error = self.invoke(
+                "--max-spend", "0.385024", "--max-tokens", "4096",
+            )
+            self.assertEqual(status, 0, error)
+            self.assertEqual(json.loads(output)["cost_upper_bound_usd"], 0.385024)
+            self.assertEqual([call.args for call in transport.call_args_list],
+                             [("GET", "/models"), ("POST", "/chat/completions")])
+
+    def test_invalid_extended_threshold_blocks_before_completion(self):
+        pricing = self.spec["pricing"]
+        for threshold in (None, True, -1, "20000", float("nan"), float("inf")):
+            with self.subTest(threshold=threshold):
+                pricing["extended"] = {
+                    "context_token_threshold": threshold,
+                    "input": {"usd": 8},
+                    "output": {"usd": 30},
+                }
+                status, output, error = self.invoke("--max-spend", "1", "--max-tokens", "4096")
+
+                self.client.post_json.assert_not_called()
+                self.assertNotEqual(status, 0)
+                self.assertEqual(output, "")
+                self.assertIn("catalog pricing", error)
+
     def test_cheaper_extended_tier_does_not_hide_expensive_base_tier(self):
         self.spec["pricing"]["extended"] = {
             "context_token_threshold": 20_000,
