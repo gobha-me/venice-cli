@@ -1093,6 +1093,63 @@ class SessionsErrorTests(unittest.TestCase):
                         ((2, "", "sessions: empty steering message\n"), before),
                     )
 
+    def test_rm_unreadable_corrupt_envelope_in_writable_store(self):
+        self._saved(command="chat")
+        expected = self._snapshot()
+        path = self.store / "broken.json"
+        path.write_bytes(b'{"unfinished":')
+        original_mode = stat.S_IMODE(path.stat().st_mode)
+        path.chmod(0)
+        try:
+            self.assertFalse(os.access(path, os.R_OK))
+            self.assertFalse(os.access(path, os.W_OK))
+            self.assertTrue(os.access(self.store, os.W_OK))
+            # Unlinking an envelope needs permission on the containing directory,
+            # not permission to read or write the malformed file itself.
+            result = self._run("rm", "broken")
+        finally:
+            if path.exists():
+                path.chmod(original_mode)
+
+        self.assertEqual(
+            (result, self._snapshot()),
+            ((0, "", "removed session 'broken'.\n"), expected),
+        )
+
+    def test_empty_steer_rejected_before_blocked_mailbox_creation(self):
+        saved = self._saved()
+        mailbox = self.store / saved.id / "mailbox"
+        mailbox.parent.mkdir()
+        mailbox.write_bytes(b"retain the file occupying the mailbox path")
+        before = self._snapshot()
+
+        for target in (saved.id, "latest"):
+            for message, stdin in (("", ""), ("-", " \t\n")):
+                with self.subTest(target=target, message=message):
+                    self.assertEqual(
+                        (
+                            self._run("send", target, message, stdin=stdin),
+                            self._snapshot(),
+                        ),
+                        ((2, "", "sessions: empty steering message\n"), before),
+                    )
+
+    def test_send_latest_read_only_store_does_not_create_mailbox(self):
+        saved = self._saved()
+        before = self._snapshot()
+        original_mode = stat.S_IMODE(self.store.stat().st_mode)
+        self.store.chmod(0o555)
+        self.addCleanup(self.store.chmod, original_mode)
+        self.assertFalse(os.access(self.store, os.W_OK))
+        denied = PermissionError(
+            errno.EACCES, os.strerror(errno.EACCES), str(self.store / saved.id)
+        )
+
+        self.assertEqual(
+            (self._run("send", "latest", "valid steering message"), self._snapshot()),
+            ((1, "", f"sessions: could not queue message: {denied}\n"), before),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
