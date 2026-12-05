@@ -326,6 +326,43 @@ class TestToolFitBudget(unittest.TestCase):
         self.client.post_json.assert_called_once()
         self.assertEqual(json.loads(output)["effective_max_spend_usd"], 0.212992)
 
+    def test_configured_run_cap_precision_and_precedence(self):
+        # Exercise the actual JSON config loader: neither a global default nor
+        # its command override may round a cap up to the catalog quote.
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "config.json"
+            cases = (
+                ('{"defaults":{"max_spend":0.212991999999999999999}}', (), False),
+                ('{"defaults":{"max_spend":0.212992}}', (), True),
+                ('{"defaults":{"max_spend":1,"chat":{"max_spend":0.212991999999999999999}}}',
+                 (), False),
+                ('{"defaults":{"max_spend":0.001,"chat":{"max_spend":0.212992}}}',
+                 (), True),
+                ('{"defaults":{"max_spend":0.001,"chat":{"max_spend":0.001}}}',
+                 ("--max-spend", "0.212992"), True),
+                ('{"defaults":{"max_spend":1,"chat":{"max_spend":1}}}',
+                 ("--max-spend", "0.212991999999999999999"), False),
+            )
+            with mock.patch.object(config, "CONFIG_FILE", path), \
+                    mock.patch.object(userconfig, "load_config", load_config):
+                for doc, flags, allowed in cases:
+                    with self.subTest(config=doc, flags=flags):
+                        path.write_text(doc, encoding="utf-8")
+                        self.client.post_json.reset_mock()
+                        status, output, error = self.invoke("--max-tokens", "4096", *flags)
+
+                        if allowed:
+                            self.assertEqual(status, 0, error)
+                            self.client.post_json.assert_called_once()
+                            reply = json.loads(output)
+                            self.assertEqual(reply["effective_max_spend_usd"], 0.212992)
+                            self.assertEqual(reply["cost_upper_bound_usd"], 0.212992)
+                        else:
+                            self.assertNotEqual(status, 0, error)
+                            self.client.post_json.assert_not_called()
+                            self.assertEqual(output, "")
+                            self.assertIn("--max-spend", error)
+
     def test_exact_session_cap_overrides_lower_config_default_and_permits_completion(self):
         self.config["defaults"] = {"chat": {"session_max_spend": 0.001}}
 

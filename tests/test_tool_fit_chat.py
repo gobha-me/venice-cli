@@ -523,6 +523,32 @@ class TestToolFitChat(unittest.TestCase):
                 self.assertEqual(out, "")
                 self.assertIn("complete text answer", err)
 
+    def test_assessment_echoing_fake_client_key_is_redacted_without_breaking_json(self):
+        fake_key = self.client.api_key
+        self.client.post_json.return_value["choices"][0]["message"]["content"] = json.dumps({
+            "docs": {
+                "can_do": "limp",
+                "missing_tools": [],
+                "time_savers": [{
+                    "key": "document-preview",
+                    "summary": f"Preview documents without exposing {fake_key}.",
+                }],
+            },
+        })
+
+        rc, out, err = self.run_probe("--no-mcp")
+
+        self.assertEqual(rc, 0, err)
+        self.client.post_json.assert_called_once()
+        self.assertNotIn(fake_key, out)
+        self.assertNotIn(fake_key, err)
+        answer = json.loads(json.loads(out)["final"])["docs"]
+        self.assertEqual(answer["can_do"], "limp")
+        self.assertEqual(answer["time_savers"], [{
+            "key": "document-preview",
+            "summary": "Preview documents without exposing [REDACTED].",
+        }])
+
     def test_invalid_token_usage_leaves_the_assessment_and_spend_bound_available(self):
         for usage in (
             {"prompt_tokens": 41},
