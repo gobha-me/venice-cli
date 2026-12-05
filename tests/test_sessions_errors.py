@@ -858,6 +858,66 @@ class SessionsErrorTests(unittest.TestCase):
             ((0, "", f"removed session '{saved.id}'.\n"), after_removal),
         )
 
+    def test_empty_id_is_rejected_without_mutating_a_populated_store(self):
+        self._saved()
+        before = self._snapshot()
+
+        for args in (("show", ""), ("send", "", "hello"), ("rm", "")):
+            with self.subTest(args=args):
+                self.assertEqual(
+                    (self._run(*args), self._snapshot()),
+                    ((1, "", "sessions: no session id given\n"), before),
+                )
+
+    def test_discovery_ignores_newer_unreadable_session(self):
+        saved = self._saved()
+        path = self.store / "000-unreadable.json"
+        envelope = saved.to_envelope()
+        envelope.update(id=path.stem, updated="9999-01-01T00:00:00+00:00")
+        path.write_text(json.dumps(envelope), encoding="utf-8")
+        before = self._snapshot()
+        original_mode = stat.S_IMODE(path.stat().st_mode)
+        path.chmod(0)
+        try:
+            self.assertFalse(os.access(path, os.R_OK), "fixture must really deny reads")
+            listing = self._run("ls", "--json")
+            result = self._run("send", "latest", "queue for the readable session")
+        finally:
+            path.chmod(original_mode)
+
+        code, out, err = listing
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(
+            json.loads(out),
+            [
+                {
+                    "id": saved.id,
+                    "command": "code",
+                    "updated": saved.updated,
+                    "messages": 1,
+                    "model": "fixture-model",
+                    "pending": 0,
+                }
+            ],
+        )
+        self.assertEqual(
+            result,
+            (0, "", f"queued steering message for session {saved.id} (1 pending)\n"),
+        )
+        mailbox = self.store / saved.id / "mailbox"
+        self.assertEqual(
+            [(entry.suffix, entry.read_bytes()) for entry in mailbox.iterdir()],
+            [(".msg", b"queue for the readable session")],
+        )
+        self.assertEqual(
+            {
+                name: entry
+                for name, entry in self._snapshot().items()
+                if Path(name).parts[0] != saved.id
+            },
+            before,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
