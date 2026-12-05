@@ -1,0 +1,1155 @@
+"""Real CLI and filesystem regressions for sessions unhappy paths (#265)."""
+
+import contextlib
+import errno
+import io
+import json
+import os
+import stat
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from tests._venice_fake_server import FakeVenice
+from venice import cli
+from venice.commands import _session as sessions
+
+EMPTY_STORE = (
+    "no saved sessions yet (start `venice chat` or `venice code`; "
+    "auto-save is on unless --ephemeral).\n"
+)
+NO_CODE_SESSION = "sessions: no code session to steer (start `venice code`).\n"
+
+
+class SessionsErrorTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.api = FakeVenice().start()
+        cls.addClassCleanup(cls.api.stop)
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.store = self.root / "sessions"
+        working_directory = self.root / "working-directory"
+        working_directory.mkdir()
+        self.addCleanup(os.chdir, Path.cwd())
+        os.chdir(working_directory)
+        env = {
+            "HOME": str(self.root),
+            "XDG_CONFIG_HOME": str(self.root / "config"),
+            "VENICE_SESSIONS_DIR": str(self.store),
+            "VENICE_API_KEY": "test-fake-key",
+            "VENICE_BASE_URL": self.api.base_url,
+        }
+        isolated = mock.patch.dict(os.environ, env, clear=True)
+        isolated.start()
+        self.addCleanup(isolated.stop)
+        self.addCleanup(lambda: self.assertEqual(self.api.paths, []))
+
+    def _run(self, *args, stdin=""):
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(err),
+            mock.patch.object(sys, "stdin", io.StringIO(stdin)),
+        ):
+            code = cli.main(["sessions", *args])
+        return code, out.getvalue(), err.getvalue()
+
+    def _saved(self, command="code"):
+        session = sessions.new_session(
+            command,
+            model="fixture-model",
+            messages=[{"role": "user", "content": "retain this conversation"}],
+        )
+        sessions.save(session)
+        return session
+
+    def _snapshot(self):
+        if not self.store.exists():
+            return None
+        return {
+            str(path.relative_to(self.store)): (
+                stat.S_IMODE(path.stat().st_mode),
+                path.read_bytes() if path.is_file() else None,
+            )
+            for path in self.store.rglob("*")
+        }
+
+    def test_missing_show_send_and_rm_do_not_create_a_store(self):
+        expected = {
+            "show": f"sessions: no session 'absent' in {self.store}\n",
+            "send": "sessions: no session named 'absent'\n",
+            "rm": "sessions: no session named 'absent'\n",
+        }
+        for action, message in expected.items():
+            with self.subTest(action=action):
+                args = (
+                    (action, "absent", "hello")
+                    if action == "send"
+                    else (action, "absent")
+                )
+                self.assertEqual(self._run(*args), (1, "", message))
+                self.assertFalse(self.store.exists())
+
+    def test_missing_ids_preserve_an_unrelated_saved_session(self):
+        self._saved()
+        before = self._snapshot()
+        for args, message in (
+            (("show", "absent"), f"sessions: no session 'absent' in {self.store}\n"),
+            (("send", "absent", "hello"), "sessions: no session named 'absent'\n"),
+            (("rm", "absent"), "sessions: no session named 'absent'\n"),
+        ):
+            with self.subTest(args=args):
+                self.assertEqual(self._run(*args), (1, "", message))
+                self.assertEqual(self._snapshot(), before)
+
+    def test_empty_plain_listing_has_only_the_guidance_message(self):
+        self.assertEqual(self._run("ls"), (0, "", EMPTY_STORE))
+        self.assertFalse(self.store.exists())
+
+    def test_empty_json_listing_is_an_empty_array_without_diagnostics(self):
+        self.assertEqual(self._run("ls", "--json"), (0, "[]\n", ""))
+        self.assertFalse(self.store.exists())
+
+    def test_send_latest_with_no_sessions_does_not_create_a_mailbox(self):
+        self.assertEqual(self._run("send", "latest", "hello"), (1, "", NO_CODE_SESSION))
+        self.assertFalse(self.store.exists())
+
+    def test_send_latest_with_only_chat_sessions_preserves_them(self):
+        self._saved(command="chat")
+        before = self._snapshot()
+        self.assertEqual(self._run("send", "latest", "hello"), (1, "", NO_CODE_SESSION))
+        self.assertEqual(self._snapshot(), before)
+
+    def test_show_invalid_json_reports_the_error_without_changing_the_file(self):
+        self.store.mkdir()
+        path = self.store / "broken.json"
+        for payload, diagnostic in (
+            ("", "Expecting value: line 1 column 1 (char 0)"),
+            (
+                "{",
+                "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)",
+            ),
+            ('{"truncated":', "Expecting value: line 1 column 14 (char 13)"),
+        ):
+            with self.subTest(payload=payload):
+                path.write_text(payload, encoding="utf-8")
+                before = self._snapshot()
+                self.assertEqual(
+                    self._run("show", "broken"),
+                    (
+                        1,
+                        "",
+                        f"sessions: invalid session JSON in {path}: {diagnostic}\n",
+                    ),
+                )
+                self.assertEqual(self._snapshot(), before)
+
+    def test_show_non_object_json_reports_a_malformed_envelope(self):
+        self.store.mkdir()
+        path = self.store / "broken.json"
+        for payload in ("null", "[]", '"not an envelope"'):
+            with self.subTest(payload=payload):
+                path.write_text(payload, encoding="utf-8")
+                before = self._snapshot()
+                self.assertEqual(
+                    self._run("show", "broken"),
+                    (
+                        1,
+                        "",
+                        "sessions: session 'broken' is malformed (expected an envelope)\n",
+                    ),
+                )
+                self.assertEqual(self._snapshot(), before)
+
+    def test_corrupt_only_store_lists_as_empty_and_preserves_bad_bytes(self):
+        self.store.mkdir()
+        (self.store / "broken.json").write_bytes(b'{"unfinished":')
+        before = self._snapshot()
+        self.assertEqual(self._run("ls"), (0, "", EMPTY_STORE))
+        self.assertEqual(self._run("ls", "--json"), (0, "[]\n", ""))
+        self.assertEqual(self._snapshot(), before)
+
+    def test_mixed_store_lists_only_the_valid_session_without_repairing_corruption(
+        self,
+    ):
+        saved = self._saved()
+        (self.store / "broken.json").write_bytes(b'{"unfinished":')
+        before = self._snapshot()
+        code, out, err = self._run("ls", "--json")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(
+            json.loads(out),
+            [
+                {
+                    "id": saved.id,
+                    "command": saved.command,
+                    "updated": saved.updated,
+                    "messages": len(saved.messages),
+                    "model": saved.model,
+                    "pending": 0,
+                }
+            ],
+        )
+        self.assertEqual(self._snapshot(), before)
+
+    def test_rm_corrupt_session_removes_only_the_requested_bad_file(self):
+        self._saved()
+        broken = self.store / "broken.json"
+        broken.write_bytes(b'{"unfinished":')
+        expected = self._snapshot()
+        del expected["broken.json"]
+        self.assertEqual(
+            self._run("rm", "broken"), (0, "", "removed session 'broken'.\n")
+        )
+        self.assertFalse(broken.exists())
+        self.assertEqual(self._snapshot(), expected)
+
+    def _assert_empty_message_rejected(self, text, *, stdin=""):
+        saved = self._saved()
+        before = self._snapshot()
+        self.assertEqual(
+            self._run("send", saved.id, text, stdin=stdin),
+            (2, "", "sessions: empty steering message\n"),
+        )
+        self.assertEqual(self._snapshot(), before)
+        self.assertFalse((self.store / saved.id).exists())
+
+    def test_send_empty_argument_does_not_create_a_mailbox(self):
+        self._assert_empty_message_rejected("")
+
+    def test_send_whitespace_does_not_create_a_mailbox(self):
+        self._assert_empty_message_rejected(" \t\n ")
+
+    def test_send_empty_stdin_does_not_create_a_mailbox(self):
+        self._assert_empty_message_rejected("-")
+
+    def test_send_whitespace_stdin_does_not_create_a_mailbox(self):
+        self._assert_empty_message_rejected("-", stdin=" \t\n ")
+
+    def test_send_read_only_store_reports_permission_error_without_partial_mailbox(
+        self,
+    ):
+        saved = self._saved()
+        before = self._snapshot()
+        original_mode = stat.S_IMODE(self.store.stat().st_mode)
+        self.store.chmod(0o555)
+        try:
+            self.assertFalse(
+                os.access(self.store, os.W_OK), "fixture must really deny writes"
+            )
+            sidecar = self.store / saved.id
+            denied = PermissionError(
+                errno.EACCES, os.strerror(errno.EACCES), str(sidecar)
+            )
+            self.assertEqual(
+                self._run("send", saved.id, "valid steering message"),
+                (1, "", f"sessions: could not queue message: {denied}\n"),
+            )
+            self.assertEqual(self._snapshot(), before)
+            self.assertFalse(sidecar.exists())
+        finally:
+            self.store.chmod(original_mode)
+
+    def test_rm_read_only_store_reports_permission_error_and_preserves_session(self):
+        saved = self._saved()
+        self.assertEqual(self._run("send", saved.id, "keep this queued")[0], 0)
+        before = self._snapshot()
+        original_mode = stat.S_IMODE(self.store.stat().st_mode)
+        self.store.chmod(0o555)
+        try:
+            self.assertFalse(
+                os.access(self.store, os.W_OK), "fixture must really deny writes"
+            )
+            path = self.store / f"{saved.id}.json"
+            denied = PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(path))
+            self.assertEqual(
+                self._run("rm", saved.id),
+                (1, "", f"sessions: cannot delete session '{saved.id}': {denied}\n"),
+            )
+            self.assertEqual(self._snapshot(), before)
+        finally:
+            self.store.chmod(original_mode)
+
+    def test_send_latest_with_only_corrupt_sessions_preserves_bytes_without_mailbox(
+        self,
+    ):
+        self.store.mkdir()
+        path = self.store / "broken.json"
+        payload = b'{"unfinished":'
+        path.write_bytes(payload)
+        before = self._snapshot()
+        self.assertEqual(self._run("send", "latest", "hello"), (1, "", NO_CODE_SESSION))
+        self.assertEqual(path.read_bytes(), payload)
+        self.assertEqual(self._snapshot(), before)
+        self.assertEqual(sorted(p.name for p in self.store.iterdir()), ["broken.json"])
+
+    def test_send_by_id_rejects_corrupt_json_without_creating_a_mailbox(self):
+        self._saved()
+        path = self.store / "broken.json"
+        path.write_bytes(b'{"messages":')
+        before = self._snapshot()
+        message = (
+            f"sessions: invalid session JSON in {path}: "
+            "Expecting value: line 1 column 13 (char 12)\n"
+        )
+
+        result = self._run("send", "broken", "hello")
+
+        with self.subTest(check="diagnostic"):
+            self.assertEqual(result, (1, "", message))
+        with self.subTest(check="store contents"):
+            self.assertEqual(self._snapshot(), before)
+
+    def test_invalid_message_envelope_is_reported_by_show_and_skipped_by_discovery(
+        self,
+    ):
+        self.store.mkdir()
+        path = self.store / "broken.json"
+        path.write_text(
+            json.dumps({"command": "code", "messages": [{"content": "no role"}]}),
+            encoding="utf-8",
+        )
+        before = self._snapshot()
+
+        for args, expected in (
+            (
+                ("show", "broken"),
+                (
+                    1,
+                    "",
+                    "sessions: transcript must be a JSON list of message objects\n",
+                ),
+            ),
+            (("ls", "--json"), (0, "[]\n", "")),
+            (("send", "latest", "hello"), (1, "", NO_CODE_SESSION)),
+        ):
+            with self.subTest(args=args):
+                self.assertEqual(
+                    (self._run(*args), self._snapshot()), (expected, before)
+                )
+
+    def test_send_latest_with_empty_stdin_preserves_queued_steers(self):
+        saved = self._saved()
+        mailbox = self.store / saved.id / "mailbox"
+        mailbox.mkdir(parents=True)
+        (mailbox / "20260101T000000.000000-abcdef.msg").write_bytes(b"keep this queued")
+        before = self._snapshot()
+
+        self.assertEqual(
+            (self._run("send", "latest", "-", stdin=" \t\n"), self._snapshot()),
+            ((2, "", "sessions: empty steering message\n"), before),
+        )
+
+    def test_existing_empty_store_lists_as_empty_and_has_no_latest_target(self):
+        self.store.mkdir()
+
+        for args, expected in (
+            (("ls",), (0, "", EMPTY_STORE)),
+            (("ls", "--json"), (0, "[]\n", "")),
+            (("send", "latest", "hello"), (1, "", NO_CODE_SESSION)),
+        ):
+            with self.subTest(args=args):
+                self.assertEqual((self._run(*args), self._snapshot()), (expected, {}))
+
+    def test_show_invalid_utf8_reports_corrupt_json_and_preserves_bytes(self):
+        self.store.mkdir()
+        path = self.store / "broken.json"
+        path.write_bytes(b"\xff")
+        before = self._snapshot()
+        message = (
+            f"sessions: invalid session JSON in {path}: "
+            "'utf-8' codec can't decode byte 0xff in position 0: invalid start byte\n"
+        )
+
+        with self.subTest(check="diagnostic"):
+            self.assertEqual(self._run("show", "broken"), (1, "", message))
+        self.assertEqual(self._snapshot(), before)
+
+    def test_discovery_skips_session_with_invalid_utf8_without_rewriting_it(self):
+        self.store.mkdir()
+        (self.store / "broken.json").write_bytes(
+            b'{"command":"code","messages":[{"role":"user","content":"\xff"}]}'
+        )
+        before = self._snapshot()
+
+        for args, expected in (
+            (("ls", "--json"), (0, "[]\n", "")),
+            (("send", "latest", "hello"), (1, "", NO_CODE_SESSION)),
+        ):
+            with self.subTest(args=args):
+                self.assertEqual(
+                    (self._run(*args), self._snapshot()), (expected, before)
+                )
+
+    def test_send_latest_skips_newer_corrupt_session_and_queues_for_valid_session(self):
+        saved = self._saved()
+        (self.store / "broken.json").write_text(
+            json.dumps(
+                {
+                    "command": "code",
+                    "updated": "9999-01-01T00:00:00+00:00",
+                    "messages": [{"content": "missing role"}],
+                }
+            ),
+            encoding="utf-8",
+        )
+        before = self._snapshot()
+
+        self.assertEqual(
+            self._run("send", "latest", "queue for the valid session"),
+            (0, "", f"queued steering message for session {saved.id} (1 pending)\n"),
+        )
+        mailbox = self.store / saved.id / "mailbox"
+        self.assertEqual(
+            [(path.suffix, path.read_bytes()) for path in mailbox.iterdir()],
+            [(".msg", b"queue for the valid session")],
+        )
+        self.assertEqual(
+            {
+                name: entry
+                for name, entry in self._snapshot().items()
+                if Path(name).parts[0] != saved.id
+            },
+            before,
+        )
+
+    def test_show_unreadable_session_reports_permission_error_and_preserves_file(self):
+        saved = self._saved()
+        path = self.store / f"{saved.id}.json"
+        before = self._snapshot()
+        original_mode = stat.S_IMODE(path.stat().st_mode)
+        path.chmod(0)
+        try:
+            self.assertFalse(os.access(path, os.R_OK), "fixture must really deny reads")
+            result = self._run("show", saved.id)
+        finally:
+            path.chmod(original_mode)
+
+        denied = PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(path))
+        self.assertEqual(
+            result, (1, "", f"sessions: cannot read session {path}: {denied}\n")
+        )
+        self.assertEqual(self._snapshot(), before)
+
+    def test_rm_read_only_store_does_not_claim_orphaned_mailbox_was_removed(self):
+        sidecar = self.store / "orphan"
+        mailbox = sidecar / "mailbox"
+        mailbox.mkdir(parents=True)
+        (mailbox / "20260101T000000.000000-abcdef.msg").write_bytes(b"keep this queued")
+        before = self._snapshot()
+        original_mode = stat.S_IMODE(self.store.stat().st_mode)
+        self.store.chmod(0o555)
+        self.addCleanup(self.store.chmod, original_mode)
+        self.assertFalse(
+            os.access(self.store, os.W_OK), "fixture must really deny writes"
+        )
+
+        result = self._run("rm", "orphan")
+
+        denied = PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(sidecar))
+        with self.subTest(check="diagnostic"):
+            self.assertEqual(
+                result, (1, "", f"sessions: cannot delete session 'orphan': {denied}\n")
+            )
+        with self.subTest(check="store contents"):
+            self.assertEqual(self._snapshot(), before)
+
+    def test_directory_at_session_path_is_preserved_by_show_send_and_rm(self):
+        self._saved()
+        path = self.store / "blocked.json"
+        path.mkdir()
+        (path / "keep.txt").write_bytes(b"retain this file")
+        before = self._snapshot()
+        is_directory = IsADirectoryError(
+            errno.EISDIR, os.strerror(errno.EISDIR), str(path)
+        )
+
+        for args, diagnostic in (
+            (("show", "blocked"), f"sessions: no session 'blocked' in {self.store}\n"),
+            (("send", "blocked", "hello"), "sessions: no session named 'blocked'\n"),
+            (
+                ("rm", "blocked"),
+                f"sessions: cannot delete session 'blocked': {is_directory}\n",
+            ),
+        ):
+            with self.subTest(args=args):
+                self.assertEqual(
+                    (self._run(*args), self._snapshot()), ((1, "", diagnostic), before)
+                )
+
+    def test_writable_orphaned_mailbox_is_only_removed_by_rm(self):
+        saved = self._saved()
+        mailbox = self.store / "orphan" / "mailbox"
+        mailbox.mkdir(parents=True)
+        (mailbox / "20260101T000000.000000-abcdef.msg").write_bytes(b"keep until rm")
+        before = self._snapshot()
+
+        for args, diagnostic in (
+            (("show", "orphan"), f"sessions: no session 'orphan' in {self.store}\n"),
+            (("send", "orphan", "hello"), "sessions: no session named 'orphan'\n"),
+        ):
+            with self.subTest(args=args):
+                self.assertEqual(
+                    (self._run(*args), self._snapshot()), ((1, "", diagnostic), before)
+                )
+
+        saved_name = f"{saved.id}.json"
+        self.assertEqual(
+            (self._run("rm", "orphan"), self._snapshot()),
+            ((0, "", "removed session 'orphan'.\n"), {saved_name: before[saved_name]}),
+        )
+
+    def test_send_preserves_file_blocking_mailbox_creation(self):
+        saved = self._saved()
+        mailbox = self.store / saved.id / "mailbox"
+        mailbox.parent.mkdir()
+        mailbox.write_bytes(b"retain the file occupying the mailbox path")
+        before = self._snapshot()
+        collision = FileExistsError(
+            errno.EEXIST, os.strerror(errno.EEXIST), str(mailbox)
+        )
+
+        self.assertEqual(
+            (self._run("send", saved.id, "hello"), self._snapshot()),
+            ((1, "", f"sessions: could not queue message: {collision}\n"), before),
+        )
+
+    def test_rm_corrupt_session_removes_its_mailbox_and_preserves_other_steers(self):
+        saved = self._saved()
+        other_mailbox = self.store / saved.id / "mailbox"
+        other_mailbox.mkdir(parents=True)
+        message_name = "20260101T000000.000000-abcdef.msg"
+        (other_mailbox / message_name).write_bytes(b"keep this queued")
+        expected = self._snapshot()
+
+        (self.store / "broken.json").write_bytes(b'{"unfinished":')
+        broken_mailbox = self.store / "broken" / "mailbox"
+        broken_mailbox.mkdir(parents=True)
+        (broken_mailbox / message_name).write_bytes(b"remove this with the session")
+
+        self.assertEqual(
+            (self._run("rm", "broken"), self._snapshot()),
+            ((0, "", "removed session 'broken'.\n"), expected),
+        )
+        self.assertEqual(
+            (self._run("rm", "broken"), self._snapshot()),
+            ((1, "", "sessions: no session named 'broken'\n"), expected),
+        )
+
+    def test_send_by_id_rejects_valid_json_with_invalid_session_shape(self):
+        self.store.mkdir()
+        for session_id, payload, diagnostic in (
+            ("array", b"[]", "session 'array' is malformed (expected an envelope)"),
+            (
+                "missing-role",
+                b'{"command":"code","messages":[{"content":"no role"}]}',
+                "transcript must be a JSON list of message objects",
+            ),
+        ):
+            with self.subTest(session_id=session_id):
+                (self.store / f"{session_id}.json").write_bytes(payload)
+                before = self._snapshot()
+                self.assertEqual(
+                    (self._run("send", session_id, "hello"), self._snapshot()),
+                    ((1, "", f"sessions: {diagnostic}\n"), before),
+                )
+
+    def test_send_by_id_uses_saved_session_when_caller_file_has_same_name(self):
+        saved = self._saved()
+        caller_file = Path(saved.id)
+        caller_file.write_bytes(b"[")
+        envelope = self.store / f"{saved.id}.json"
+        original_envelope = envelope.read_bytes()
+
+        result = self._run("send", saved.id, "queue for the saved session")
+        mailbox = self.store / saved.id / "mailbox"
+        entries = [(path.suffix, path.read_bytes()) for path in mailbox.glob("*")]
+        self.assertEqual(
+            (result, entries, caller_file.read_bytes(), envelope.read_bytes()),
+            (
+                (
+                    0,
+                    "",
+                    f"queued steering message for session {saved.id} (1 pending)\n",
+                ),
+                [(".msg", b"queue for the saved session")],
+                b"[",
+                original_envelope,
+            ),
+        )
+
+    def test_rm_read_only_store_preserves_corrupt_session_and_its_mailbox(self):
+        path = self.store / "broken.json"
+        mailbox = self.store / "broken" / "mailbox"
+        mailbox.mkdir(parents=True)
+        path.write_bytes(b'{"unfinished":')
+        (mailbox / "20260101T000000.000000-abcdef.msg").write_bytes(b"keep this queued")
+        before = self._snapshot()
+        original_mode = stat.S_IMODE(self.store.stat().st_mode)
+        self.store.chmod(0o555)
+        self.addCleanup(self.store.chmod, original_mode)
+
+        denied = PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(path))
+        self.assertEqual(
+            (self._run("rm", "broken"), self._snapshot()),
+            ((1, "", f"sessions: cannot delete session 'broken': {denied}\n"), before),
+        )
+
+    def test_send_by_id_rejects_nonfinite_session_json_and_preserves_queue(self):
+        saved = self._saved()
+        path = self.store / f"{saved.id}.json"
+        envelope = saved.to_envelope()
+        envelope["usage"] = {"total": float("nan")}
+        path.write_text(json.dumps(envelope, allow_nan=True), encoding="utf-8")
+        mailbox = self.store / saved.id / "mailbox"
+        mailbox.parent.mkdir(mode=0o700)
+        mailbox.mkdir(mode=0o700)
+        (mailbox / "20260101T000000.000000-abcdef.msg").write_bytes(b"keep this queued")
+        before = self._snapshot()
+        diagnostic = (
+            f"sessions: invalid session JSON in {path}: "
+            "non-finite JSON number 'NaN' is not permitted\n"
+        )
+
+        result = self._run("send", saved.id, "do not queue this")
+
+        with self.subTest(check="diagnostic"):
+            self.assertEqual(result, (1, "", diagnostic))
+        with self.subTest(check="store contents"):
+            self.assertEqual(self._snapshot(), before)
+
+    def test_send_by_id_reports_unreadable_session_without_creating_a_mailbox(self):
+        saved = self._saved()
+        path = self.store / f"{saved.id}.json"
+        before = self._snapshot()
+        original_mode = stat.S_IMODE(path.stat().st_mode)
+        path.chmod(0)
+        try:
+            self.assertFalse(os.access(path, os.R_OK), "fixture must really deny reads")
+            result = self._run("send", saved.id, "do not queue this")
+        finally:
+            path.chmod(original_mode)
+
+        denied = PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(path))
+        with self.subTest(check="diagnostic"):
+            self.assertEqual(
+                result, (1, "", f"sessions: cannot read session {path}: {denied}\n")
+            )
+        with self.subTest(check="store contents"):
+            self.assertEqual(self._snapshot(), before)
+
+    def test_unfinished_envelope_is_not_a_saved_session(self):
+        saved = self._saved()
+        envelope = self.store / f"{saved.id}.json"
+        envelope.rename(envelope.with_suffix(".tmp"))
+        before = self._snapshot()
+        missing = f"sessions: no session named {saved.id!r}\n"
+
+        for args, expected in (
+            (
+                ("show", saved.id),
+                (1, "", f"sessions: no session {saved.id!r} in {self.store}\n"),
+            ),
+            (("send", saved.id, "hello"), (1, "", missing)),
+            (("ls", "--json"), (0, "[]\n", "")),
+            (("rm", saved.id), (1, "", missing)),
+        ):
+            with self.subTest(args=args):
+                self.assertEqual(
+                    (self._run(*args), self._snapshot()), (expected, before)
+                )
+
+    def test_send_unicode_whitespace_preserves_queued_steers(self):
+        saved = self._saved()
+        mailbox = self.store / saved.id / "mailbox"
+        mailbox.mkdir(parents=True)
+        (mailbox / "20260101T000000.000000-abcdef.msg").write_bytes(b"keep this queued")
+        before = self._snapshot()
+        whitespace = "\u00a0\u2003\u3000"
+
+        for message, stdin in ((whitespace, ""), ("-", whitespace)):
+            with self.subTest(use_stdin=message == "-"):
+                self.assertEqual(
+                    (
+                        self._run("send", saved.id, message, stdin=stdin),
+                        self._snapshot(),
+                    ),
+                    ((2, "", "sessions: empty steering message\n"), before),
+                )
+
+    def test_send_by_id_rejects_invalid_utf8_and_preserves_queue(self):
+        saved = self._saved()
+        path = self.store / f"{saved.id}.json"
+        path.write_bytes(b"\xff")
+        mailbox = self.store / saved.id / "mailbox"
+        mailbox.mkdir(parents=True)
+        (mailbox / "20260101T000000.000000-abcdef.msg").write_bytes(b"keep this queued")
+        before = self._snapshot()
+        diagnostic = (
+            f"sessions: invalid session JSON in {path}: "
+            "'utf-8' codec can't decode byte 0xff in position 0: invalid start byte\n"
+        )
+
+        result = self._run("send", saved.id, "do not queue this")
+
+        with self.subTest(check="diagnostic"):
+            self.assertEqual(result, (1, "", diagnostic))
+        with self.subTest(check="store contents"):
+            self.assertEqual(self._snapshot(), before)
+
+    def test_missing_send_and_rm_ignore_a_caller_transcript_with_the_same_name(self):
+        transcript = Path("absent")
+        payload = b'[{"role":"user","content":"keep this transcript"}]'
+        transcript.write_bytes(payload)
+
+        for args in (("send", "absent", "hello"), ("rm", "absent")):
+            with self.subTest(args=args):
+                self.assertEqual(
+                    (self._run(*args), self._snapshot(), transcript.read_bytes()),
+                    ((1, "", "sessions: no session named 'absent'\n"), None, payload),
+                )
+
+    def test_corrupt_session_with_a_non_string_message_role(self):
+        self.store.mkdir()
+        path = self.store / "broken.json"
+        path.write_text(
+            json.dumps(
+                {"command": "code", "messages": [{"role": ["user"], "content": "hi"}]}
+            ),
+            encoding="utf-8",
+        )
+        invalid_transcript = (
+            1,
+            "",
+            "sessions: transcript must be a JSON list of message objects\n",
+        )
+
+        for args, expected in (
+            (("show", "broken"), invalid_transcript),
+            (("ls", "--json"), (0, "[]\n", "")),
+            (("send", "latest", "hello"), (1, "", NO_CODE_SESSION)),
+            (("send", "broken", "hello"), invalid_transcript),
+        ):
+            before = self._snapshot()
+            with self.subTest(args=args, check="diagnostic"):
+                self.assertEqual(self._run(*args), expected)
+            with self.subTest(args=args, check="store contents"):
+                self.assertEqual(self._snapshot(), before)
+
+    def test_invalid_context_archive_is_reported_or_skipped_without_writes(self):
+        saved = self._saved()
+        path = self.store / f"{saved.id}.json"
+        envelope = saved.to_envelope()
+        envelope["context_archive"] = {"entries": []}
+        path.write_text(json.dumps(envelope), encoding="utf-8")
+        invalid_archive = (
+            1,
+            "",
+            "sessions: invalid context archive: context_archive must be a JSON list\n",
+        )
+
+        for args, expected in (
+            (("show", saved.id), invalid_archive),
+            (("ls", "--json"), (0, "[]\n", "")),
+            (("send", "latest", "do not queue this"), (1, "", NO_CODE_SESSION)),
+            (("send", saved.id, "do not queue this"), invalid_archive),
+        ):
+            before = self._snapshot()
+            with self.subTest(args=args):
+                self.assertEqual(
+                    (self._run(*args), self._snapshot()), (expected, before)
+                )
+
+    def test_missing_id_in_read_only_store_keeps_missing_diagnostics(self):
+        self._saved()
+        before = self._snapshot()
+        original_mode = stat.S_IMODE(self.store.stat().st_mode)
+        self.store.chmod(0o555)
+        self.addCleanup(self.store.chmod, original_mode)
+
+        for args, diagnostic in (
+            (("show", "absent"), f"sessions: no session 'absent' in {self.store}\n"),
+            (("send", "absent", "hello"), "sessions: no session named 'absent'\n"),
+            (("rm", "absent"), "sessions: no session named 'absent'\n"),
+        ):
+            with self.subTest(args=args):
+                self.assertEqual(
+                    (self._run(*args), self._snapshot()), ((1, "", diagnostic), before)
+                )
+
+    def test_stdin_dash_is_one_character_and_whitespace_only_is_empty(self):
+        saved = self._saved()
+        mailbox = self.store / saved.id / "mailbox"
+
+        result = self._run("send", saved.id, "-", stdin=" \t-\n")
+        self.assertEqual(
+            (result, [(path.suffix, path.read_bytes()) for path in mailbox.glob("*")]),
+            (
+                (
+                    0,
+                    "",
+                    f"queued steering message for session {saved.id} (1 pending)\n",
+                ),
+                [(".msg", b"-")],
+            ),
+        )
+
+        before = self._snapshot()
+        self.assertEqual(
+            (self._run("send", saved.id, "-", stdin=" \t\n"), self._snapshot()),
+            ((2, "", "sessions: empty steering message\n"), before),
+        )
+
+    def test_invalid_protected_system_message_count_rejects_session(self):
+        saved = self._saved()
+        envelope = saved.to_envelope()
+        envelope["messages"].insert(0, {"role": "system", "content": "fixture"})
+        path = self.store / f"{saved.id}.json"
+        mailbox = self.store / saved.id / "mailbox"
+        mailbox.mkdir(parents=True)
+        (mailbox / "20260101T000000.000000-abcdef.msg").write_bytes(b"keep queued")
+        invalid_count = (1, "", "sessions: protected_system_messages is invalid\n")
+
+        # Exactly one leading system message makes True numerically in range.
+        for count in (-1, 2, True):
+            envelope["protected_system_messages"] = count
+            path.write_text(json.dumps(envelope), encoding="utf-8")
+            before = self._snapshot()
+            for args, expected in (
+                (("show", saved.id), invalid_count),
+                (("ls", "--json"), (0, "[]\n", "")),
+                (("send", "latest", "hello"), (1, "", NO_CODE_SESSION)),
+                (("send", saved.id, "hello"), invalid_count),
+            ):
+                with self.subTest(count=count, args=args):
+                    self.assertEqual(
+                        (self._run(*args), self._snapshot()), (expected, before)
+                    )
+
+    def test_rm_retries_after_store_becomes_writable(self):
+        self._saved(command="chat")
+        after_removal = self._snapshot()
+        saved = self._saved()
+        mailbox = self.store / saved.id / "mailbox"
+        mailbox.mkdir(parents=True)
+        (mailbox / "20260101T000000.000000-abcdef.msg").write_bytes(b"keep until rm")
+        before = self._snapshot()
+        original_mode = stat.S_IMODE(self.store.stat().st_mode)
+        self.store.chmod(0o555)
+        try:
+            path = self.store / f"{saved.id}.json"
+            denied = PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(path))
+            diagnostic = f"sessions: cannot delete session '{saved.id}': {denied}\n"
+            self.assertEqual(
+                (self._run("rm", saved.id), self._snapshot()),
+                ((1, "", diagnostic), before),
+            )
+        finally:
+            self.store.chmod(original_mode)
+
+        self.assertEqual(
+            (self._run("rm", saved.id), self._snapshot()),
+            ((0, "", f"removed session '{saved.id}'.\n"), after_removal),
+        )
+
+    def test_empty_id_is_rejected_without_mutating_a_populated_store(self):
+        self._saved()
+        before = self._snapshot()
+
+        for args in (("show", ""), ("send", "", "hello"), ("rm", "")):
+            with self.subTest(args=args):
+                self.assertEqual(
+                    (self._run(*args), self._snapshot()),
+                    ((1, "", "sessions: no session id given\n"), before),
+                )
+
+    def test_discovery_ignores_newer_unreadable_session(self):
+        saved = self._saved()
+        path = self.store / "000-unreadable.json"
+        envelope = saved.to_envelope()
+        envelope.update(id=path.stem, updated="9999-01-01T00:00:00+00:00")
+        path.write_text(json.dumps(envelope), encoding="utf-8")
+        before = self._snapshot()
+        original_mode = stat.S_IMODE(path.stat().st_mode)
+        path.chmod(0)
+        try:
+            self.assertFalse(os.access(path, os.R_OK), "fixture must really deny reads")
+            listing = self._run("ls", "--json")
+            result = self._run("send", "latest", "queue for the readable session")
+        finally:
+            path.chmod(original_mode)
+
+        code, out, err = listing
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(
+            json.loads(out),
+            [
+                {
+                    "id": saved.id,
+                    "command": "code",
+                    "updated": saved.updated,
+                    "messages": 1,
+                    "model": "fixture-model",
+                    "pending": 0,
+                }
+            ],
+        )
+        self.assertEqual(
+            result,
+            (0, "", f"queued steering message for session {saved.id} (1 pending)\n"),
+        )
+        mailbox = self.store / saved.id / "mailbox"
+        self.assertEqual(
+            [(entry.suffix, entry.read_bytes()) for entry in mailbox.iterdir()],
+            [(".msg", b"queue for the readable session")],
+        )
+        self.assertEqual(
+            {
+                name: entry
+                for name, entry in self._snapshot().items()
+                if Path(name).parts[0] != saved.id
+            },
+            before,
+        )
+
+    def test_file_at_store_path_is_preserved_when_sessions_are_unavailable(self):
+        payload = b"keep the file occupying the session store"
+        self.store.write_bytes(payload)
+        mode = stat.S_IMODE(self.store.stat().st_mode)
+        path = self.store / "absent.json"
+        blocked = NotADirectoryError(
+            errno.ENOTDIR, os.strerror(errno.ENOTDIR), str(path)
+        )
+
+        for args, expected in (
+            (("ls",), (0, "", EMPTY_STORE)),
+            (("ls", "--json"), (0, "[]\n", "")),
+            (
+                ("show", "absent"),
+                (1, "", f"sessions: no session 'absent' in {self.store}\n"),
+            ),
+            (
+                ("send", "absent", "hello"),
+                (1, "", "sessions: no session named 'absent'\n"),
+            ),
+            (("send", "latest", "hello"), (1, "", NO_CODE_SESSION)),
+            (
+                ("rm", "absent"),
+                (1, "", f"sessions: cannot delete session 'absent': {blocked}\n"),
+            ),
+        ):
+            with self.subTest(args=args):
+                self.assertEqual(self._run(*args), expected)
+                self.assertEqual(
+                    (
+                        self.store.is_file(),
+                        self.store.read_bytes(),
+                        stat.S_IMODE(self.store.stat().st_mode),
+                    ),
+                    (True, payload, mode),
+                )
+
+    def test_send_missing_target_is_reported_before_empty_message(self):
+        self._saved(command="chat")
+        before = self._snapshot()
+
+        for target, diagnostic in (
+            ("absent", "sessions: no session named 'absent'\n"),
+            ("latest", NO_CODE_SESSION),
+        ):
+            for message, stdin in (("", ""), ("-", " \t\n")):
+                with self.subTest(target=target, message=message):
+                    self.assertEqual(
+                        self._run("send", target, message, stdin=stdin),
+                        (1, "", diagnostic),
+                    )
+                    self.assertEqual(self._snapshot(), before)
+
+    def test_show_and_discovery_reject_non_list_message_containers(self):
+        saved = self._saved()
+        path = self.store / f"{saved.id}.json"
+        envelope = saved.to_envelope()
+        invalid = (
+            1,
+            "",
+            "sessions: transcript must be a JSON list of message objects\n",
+        )
+
+        # An empty list is legitimate, but explicit non-list values are not
+        # transcripts, even when their Python truth value is false.
+        for messages in ({"role": "user"}, {}, "not a list", "", 0, False):
+            envelope["messages"] = messages
+            path.write_text(json.dumps(envelope), encoding="utf-8")
+            before = self._snapshot()
+            for args, expected in (
+                (("show", saved.id), invalid),
+                (("ls", "--json"), (0, "[]\n", "")),
+            ):
+                with self.subTest(messages=messages, args=args):
+                    self.assertEqual(self._run(*args), expected)
+                with self.subTest(messages=messages, args=args, check="store contents"):
+                    self.assertEqual(self._snapshot(), before)
+
+    def test_send_never_queues_for_sessions_with_non_list_message_containers(self):
+        saved = self._saved()
+        path = self.store / f"{saved.id}.json"
+        envelope = saved.to_envelope()
+        self._saved(command="chat")
+        invalid = (
+            1,
+            "",
+            "sessions: transcript must be a JSON list of message objects\n",
+        )
+
+        for messages in ({"role": "user"}, {}, "not a list", "", 0, False):
+            envelope["messages"] = messages
+            path.write_text(json.dumps(envelope), encoding="utf-8")
+            for target, expected in (
+                (saved.id, invalid),
+                ("latest", (1, "", NO_CODE_SESSION)),
+            ):
+                before = self._snapshot()
+                result = self._run("send", target, "do not queue this")
+                with self.subTest(messages=messages, target=target, check="diagnostic"):
+                    self.assertEqual(result, expected)
+                with self.subTest(
+                    messages=messages, target=target, check="store contents"
+                ):
+                    self.assertEqual(self._snapshot(), before)
+
+    def test_empty_transcript_is_a_saved_session_not_an_empty_store(self):
+        saved = self._saved()
+        envelope = saved.to_envelope()
+        envelope["messages"] = []
+        path = self.store / f"{saved.id}.json"
+        path.write_text(json.dumps(envelope), encoding="utf-8")
+        before = self._snapshot()
+
+        code, out, err = self._run("ls", "--json")
+        self.assertEqual(
+            (code, err, json.loads(out), self._snapshot()),
+            (
+                0,
+                "",
+                [
+                    {
+                        "id": saved.id,
+                        "command": "code",
+                        "updated": saved.updated,
+                        "messages": 0,
+                        "model": "fixture-model",
+                        "pending": 0,
+                    }
+                ],
+                before,
+            ),
+        )
+        # Resolving latest must find the zero-message session. The error is
+        # about the steering text, not the absence of a saved conversation.
+        self.assertEqual(
+            (self._run("send", "latest", ""), self._snapshot()),
+            ((2, "", "sessions: empty steering message\n"), before),
+        )
+        self.assertEqual(
+            (self._run("rm", saved.id), self._snapshot()),
+            ((0, "", f"removed session '{saved.id}'.\n"), {}),
+        )
+        self.assertEqual(
+            (self._run("ls", "--json"), self._snapshot()),
+            ((0, "[]\n", ""), {}),
+        )
+
+    def test_empty_steer_on_read_only_store_preserves_existing_mailbox(self):
+        saved = self._saved()
+        mailbox = self.store / saved.id / "mailbox"
+        mailbox.mkdir(parents=True)
+        (mailbox / "20260101T000000.000000-abcdef.msg").write_bytes(b"keep queued")
+        original_mode = stat.S_IMODE(self.store.stat().st_mode)
+        self.store.chmod(0o555)
+        self.addCleanup(self.store.chmod, original_mode)
+        self.assertFalse(
+            os.access(self.store, os.W_OK), "fixture must really deny writes"
+        )
+        before = self._snapshot()
+
+        self.assertTrue(os.access(mailbox, os.W_OK), "mailbox must remain writable")
+
+        # An existing mailbox is still writable even though the store root
+        # is not. Rejection must not queue an empty message in either case.
+        for target in (saved.id, "latest"):
+            for message, stdin in (("", ""), ("-", " \t\n")):
+                with self.subTest(target=target, message=message):
+                    self.assertEqual(
+                        (
+                            self._run("send", target, message, stdin=stdin),
+                            self._snapshot(),
+                        ),
+                        ((2, "", "sessions: empty steering message\n"), before),
+                    )
+
+    def test_rm_unreadable_corrupt_envelope_in_writable_store(self):
+        self._saved(command="chat")
+        expected = self._snapshot()
+        path = self.store / "broken.json"
+        path.write_bytes(b'{"unfinished":')
+        original_mode = stat.S_IMODE(path.stat().st_mode)
+        path.chmod(0)
+        try:
+            self.assertFalse(os.access(path, os.R_OK))
+            self.assertFalse(os.access(path, os.W_OK))
+            self.assertTrue(os.access(self.store, os.W_OK))
+            # Unlinking an envelope needs permission on the containing directory,
+            # not permission to read or write the malformed file itself.
+            result = self._run("rm", "broken")
+        finally:
+            if path.exists():
+                path.chmod(original_mode)
+
+        self.assertEqual(
+            (result, self._snapshot()),
+            ((0, "", "removed session 'broken'.\n"), expected),
+        )
+
+    def test_empty_steer_rejected_before_blocked_mailbox_creation(self):
+        saved = self._saved()
+        mailbox = self.store / saved.id / "mailbox"
+        mailbox.parent.mkdir()
+        mailbox.write_bytes(b"retain the file occupying the mailbox path")
+        before = self._snapshot()
+
+        for target in (saved.id, "latest"):
+            for message, stdin in (("", ""), ("-", " \t\n")):
+                with self.subTest(target=target, message=message):
+                    self.assertEqual(
+                        (
+                            self._run("send", target, message, stdin=stdin),
+                            self._snapshot(),
+                        ),
+                        ((2, "", "sessions: empty steering message\n"), before),
+                    )
+
+    def test_send_latest_read_only_store_does_not_create_mailbox(self):
+        saved = self._saved()
+        before = self._snapshot()
+        original_mode = stat.S_IMODE(self.store.stat().st_mode)
+        self.store.chmod(0o555)
+        self.addCleanup(self.store.chmod, original_mode)
+        self.assertFalse(os.access(self.store, os.W_OK))
+        denied = PermissionError(
+            errno.EACCES, os.strerror(errno.EACCES), str(self.store / saved.id)
+        )
+
+        self.assertEqual(
+            (self._run("send", "latest", "valid steering message"), self._snapshot()),
+            ((1, "", f"sessions: could not queue message: {denied}\n"), before),
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

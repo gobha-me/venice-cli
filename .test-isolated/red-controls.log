@@ -1,0 +1,233 @@
+wrong empty JSON listing status: 1 assertion failure(s), zero errors
+F
+======================================================================
+FAIL: test_file_at_store_path_is_preserved_when_sessions_are_unavailable (tests.test_sessions_errors.SessionsErrorTests.test_file_at_store_path_is_preserved_when_sessions_are_unavailable) (args=('ls', '--json'))
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/scratch/codex-burn/d1-b-20261127/item.CgZZ/t/repo/tests/test_sessions_errors.py", line 948, in test_file_at_store_path_is_preserved_when_sessions_are_unavailable
+    self.assertEqual(self._run(*args), expected)
+AssertionError: Tuples differ: (1, '[]\n', '') != (0, '[]\n', '')
+
+First differing element 0:
+1
+0
+
+- (1, '[]\n', '')
+?  ^
+
++ (0, '[]\n', '')
+?  ^
+
+
+----------------------------------------------------------------------
+Ran 1 test in 0.502s
+
+FAILED (failures=1)
+
+clobber occupied store during listing: 6 assertion failure(s), zero errors
+FFFFFF
+======================================================================
+FAIL: test_file_at_store_path_is_preserved_when_sessions_are_unavailable (tests.test_sessions_errors.SessionsErrorTests.test_file_at_store_path_is_preserved_when_sessions_are_unavailable) (args=('ls',))
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/scratch/codex-burn/d1-b-20261127/item.CgZZ/t/repo/tests/test_sessions_errors.py", line 949, in test_file_at_store_path_is_preserved_when_sessions_are_unavailable
+    self.assertEqual(
+AssertionError: Tuples differ: (True, b'', 436) != (True, b'keep the file occupying the session store', 436)
+
+First differing element 1:
+b''
+b'keep the file occupying the session store'
+
+- (True, b'', 436)
++ (True, b'keep the file occupying the session store', 436)
+
+======================================================================
+FAIL: test_file_at_store_path_is_preserved_when_sessions_are_unavailable (tests.test_sessions_errors.SessionsErrorTests.test_file_at_store_path_is_preserved_when_sessions_are_unavailable) (args=('ls', '--json'))
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/scratch/codex-burn/d1-b-20261127/item.CgZZ/t/repo/tests/test_sessions_errors.py", line 949, in test_file_at_store_path_is_preserved_when_sessions_are_unavailable
+    self.assertEqual(
+AssertionError: Tuples differ: (True, b'', 436) != (True, b'keep the file occupying the session store', 436)
+
+First differing element 1:
+b''
+b'keep the file occupying the session store'
+
+- (True, b'', 436)
++ (True, b'keep the file occupying the session store', 436)
+
+======================================================================
+FAIL: test_file_at_store_path_is_preserved_when_sessions_are_unavailable (tests.test_sessions_errors.SessionsErrorTests.test_file_at_store_path_is_preserved_when_sessions_are_unavailable) (args=('show', 'absent'))
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/scratch/codex-burn/d1-b-20261127/item.CgZZ/t/repo/tests/test_sessions_errors.py", line 949, in test_file_at_store_path_is_preserved_when_sessions_are_unavailable
+    self.assertEqual(
+AssertionError: Tuples differ: (True, b'', 436) != (True, b'keep the file occupying the session store', 436)
+
+First differing element 1:
+b''
+b'keep the file occupying the session store'
+
+- (True, b'', 436)
++ (True, b'keep the file occupying the session store', 436)
+
+======================================================================
+FAIL: test_file_at_store_path_is_preserved_when_sessions_are_unavailable (tests.test_sessions_errors.SessionsErrorTests.test_file_at_store_path_is_preserved_when_sessions_are_unavailable) (args=('send', 'absent', 'hello'))
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/scratch/codex-burn/d1-b-20261127/item.CgZZ/t/repo/tests/test_sessions_errors.py", line 949, in test_file_at_store_path_is_preserved_when_sessions_are_unavailable
+    self.assertEqual(
+AssertionError: Tuples differ: (True, b'', 436) != (True, b'keep the file occupying the session store', 436)
+
+First differing element 1:
+b''
+b'keep the file occupying the session store'
+
+- (True, b'', 436)
++ (True, b'keep the file occupying the session store', 436)
+
+======================================================================
+FAIL: test_file_at_store_path_is_preserved_when_sessions_are_unavailable (tests.test_sessions_errors.SessionsErrorTests.test_file_at_store_path_is_preserved_when_sessions_are_unavailable) (args=('send', 'latest', 'hello'))
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/scratch/codex-burn/d1-b-20261127/item.CgZZ/t/repo/tests/test_sessions_errors.py", line 949, in test_file_at_store_path_is_preserved_when_sessions_are_unavailable
+    self.assertEqual(
+AssertionError: Tuples differ: (True, b'', 436) != (True, b'keep the file occupying the session store', 436)
+
+First differing element 1:
+b''
+b'keep the file occupying the session store'
+
+- (True, b'', 436)
++ (True, b'keep the file occupying the session store', 436)
+
+======================================================================
+FAIL: test_file_at_store_path_is_preserved_when_sessions_are_unavailable (tests.test_sessions_errors.SessionsErrorTests.test_file_at_store_path_is_preserved_when_sessions_are_unavailable) (args=('rm', 'absent'))
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/scratch/codex-burn/d1-b-20261127/item.CgZZ/t/repo/tests/test_sessions_errors.py", line 949, in test_file_at_store_path_is_preserved_when_sessions_are_unavailable
+    self.assertEqual(
+AssertionError: Tuples differ: (True, b'', 436) != (True, b'keep the file occupying the session store', 436)
+
+First differing element 1:
+b''
+b'keep the file occupying the session store'
+
+- (True, b'', 436)
++ (True, b'keep the file occupying the session store', 436)
+
+----------------------------------------------------------------------
+Ran 1 test in 0.501s
+
+FAILED (failures=6)
+
+validate empty steering before target: 4 assertion failure(s), zero errors
+FFFF
+======================================================================
+FAIL: test_send_missing_target_is_reported_before_empty_message (tests.test_sessions_errors.SessionsErrorTests.test_send_missing_target_is_reported_before_empty_message) (target='absent', message='')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/scratch/codex-burn/d1-b-20261127/item.CgZZ/t/repo/tests/test_sessions_errors.py", line 968, in test_send_missing_target_is_reported_before_empty_message
+    self.assertEqual(
+AssertionError: Tuples differ: (2, '', 'sessions: empty steering message\n') != (1, '', "sessions: no session named 'absent'\n")
+
+First differing element 0:
+2
+1
+
+- (2, '', 'sessions: empty steering message\n')
++ (1, '', "sessions: no session named 'absent'\n")
+
+======================================================================
+FAIL: test_send_missing_target_is_reported_before_empty_message (tests.test_sessions_errors.SessionsErrorTests.test_send_missing_target_is_reported_before_empty_message) (target='absent', message='-')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/scratch/codex-burn/d1-b-20261127/item.CgZZ/t/repo/tests/test_sessions_errors.py", line 968, in test_send_missing_target_is_reported_before_empty_message
+    self.assertEqual(
+AssertionError: Tuples differ: (2, '', 'sessions: empty steering message\n') != (1, '', "sessions: no session named 'absent'\n")
+
+First differing element 0:
+2
+1
+
+- (2, '', 'sessions: empty steering message\n')
++ (1, '', "sessions: no session named 'absent'\n")
+
+======================================================================
+FAIL: test_send_missing_target_is_reported_before_empty_message (tests.test_sessions_errors.SessionsErrorTests.test_send_missing_target_is_reported_before_empty_message) (target='latest', message='')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/scratch/codex-burn/d1-b-20261127/item.CgZZ/t/repo/tests/test_sessions_errors.py", line 968, in test_send_missing_target_is_reported_before_empty_message
+    self.assertEqual(
+AssertionError: Tuples differ: (2, '', 'sessions: empty steering message\n') != (1, '', 'sessions: no code session to steer (start `venice code`).\n')
+
+First differing element 0:
+2
+1
+
+- (2, '', 'sessions: empty steering message\n')
++ (1, '', 'sessions: no code session to steer (start `venice code`).\n')
+
+======================================================================
+FAIL: test_send_missing_target_is_reported_before_empty_message (tests.test_sessions_errors.SessionsErrorTests.test_send_missing_target_is_reported_before_empty_message) (target='latest', message='-')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/scratch/codex-burn/d1-b-20261127/item.CgZZ/t/repo/tests/test_sessions_errors.py", line 968, in test_send_missing_target_is_reported_before_empty_message
+    self.assertEqual(
+AssertionError: Tuples differ: (2, '', 'sessions: empty steering message\n') != (1, '', 'sessions: no code session to steer (start `venice code`).\n')
+
+First differing element 0:
+2
+1
+
+- (2, '', 'sessions: empty steering message\n')
++ (1, '', 'sessions: no code session to steer (start `venice code`).\n')
+
+----------------------------------------------------------------------
+Ran 1 test in 0.501s
+
+FAILED (failures=4)
+
+create sidecar on missing explicit target: 4 assertion failure(s), zero errors
+FFFF
+======================================================================
+FAIL: test_send_missing_target_is_reported_before_empty_message (tests.test_sessions_errors.SessionsErrorTests.test_send_missing_target_is_reported_before_empty_message) (target='absent', message='')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/scratch/codex-burn/d1-b-20261127/item.CgZZ/t/repo/tests/test_sessions_errors.py", line 972, in test_send_missing_target_is_reported_before_empty_message
+    self.assertEqual(self._snapshot(), before)
+AssertionError: {'absent': (509, None), '20261205T103622-cb[554 chars]\n')} != {'20261205T103622-cb73cc.json': (384, b'{\n[531 chars]\n')}
+Diff is 1341 characters long. Set self.maxDiff to None to see it.
+
+======================================================================
+FAIL: test_send_missing_target_is_reported_before_empty_message (tests.test_sessions_errors.SessionsErrorTests.test_send_missing_target_is_reported_before_empty_message) (target='absent', message='-')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/scratch/codex-burn/d1-b-20261127/item.CgZZ/t/repo/tests/test_sessions_errors.py", line 972, in test_send_missing_target_is_reported_before_empty_message
+    self.assertEqual(self._snapshot(), before)
+AssertionError: {'absent': (509, None), '20261205T103622-cb[554 chars]\n')} != {'20261205T103622-cb73cc.json': (384, b'{\n[531 chars]\n')}
+Diff is 1341 characters long. Set self.maxDiff to None to see it.
+
+======================================================================
+FAIL: test_send_missing_target_is_reported_before_empty_message (tests.test_sessions_errors.SessionsErrorTests.test_send_missing_target_is_reported_before_empty_message) (target='latest', message='')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/scratch/codex-burn/d1-b-20261127/item.CgZZ/t/repo/tests/test_sessions_errors.py", line 972, in test_send_missing_target_is_reported_before_empty_message
+    self.assertEqual(self._snapshot(), before)
+AssertionError: {'absent': (509, None), '20261205T103622-cb[554 chars]\n')} != {'20261205T103622-cb73cc.json': (384, b'{\n[531 chars]\n')}
+Diff is 1341 characters long. Set self.maxDiff to None to see it.
+
+======================================================================
+FAIL: test_send_missing_target_is_reported_before_empty_message (tests.test_sessions_errors.SessionsErrorTests.test_send_missing_target_is_reported_before_empty_message) (target='latest', message='-')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/scratch/codex-burn/d1-b-20261127/item.CgZZ/t/repo/tests/test_sessions_errors.py", line 972, in test_send_missing_target_is_reported_before_empty_message
+    self.assertEqual(self._snapshot(), before)
+AssertionError: {'absent': (509, None), '20261205T103622-cb[554 chars]\n')} != {'20261205T103622-cb73cc.json': (384, b'{\n[531 chars]\n')}
+Diff is 1341 characters long. Set self.maxDiff to None to see it.
+
+----------------------------------------------------------------------
+Ran 1 test in 0.501s
+
+FAILED (failures=4)
+
