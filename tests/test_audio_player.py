@@ -633,6 +633,29 @@ class AudioPlayerBoundaryTests(unittest.TestCase):
             self.recorded_call(), {"player": "paplay", "argv": [str(self.audio)]}
         )
 
+    def test_invalid_format_can_leave_a_later_copy_of_the_same_player_usable(self):
+        later = self.root / "more player tools"
+        later.mkdir()
+        launches = self.root / "player launches"
+        self.install_player("aplay", status=61, trace=launches).rename(later / "aplay")
+        self.install_player("ffplay", trace=launches)
+
+        # Executable shell text without a shebang is not a native executable.
+        # The process launcher must not interpret it as a shell script.
+        invalid_format = self.bin / "aplay"
+        invalid_format.write_text("exit 62\n", encoding="utf-8")
+        invalid_format.chmod(0o755)
+        search_path = os.pathsep.join((str(self.bin), str(later)))
+
+        result = self.play_from_temp_directory(self.audio, search_path=search_path)
+
+        self.assertEqual(result.stdout, "False\n")
+        self.assertEqual(result.stderr, f"aplay exited 61; saved to {self.audio}\n")
+        self.assertEqual(launches.read_text(encoding="utf-8"), "aplay\n")
+        self.assertEqual(
+            self.recorded_call(), {"player": "aplay", "argv": ["-q", str(self.audio)]}
+        )
+
     def test_later_missing_interpreter_does_not_hide_earlier_exec_format_error(self):
         later = self.root / "more player tools"
         later.mkdir()
