@@ -971,6 +971,58 @@ class SessionsErrorTests(unittest.TestCase):
                     )
                     self.assertEqual(self._snapshot(), before)
 
+    def test_show_and_discovery_reject_non_list_message_containers(self):
+        saved = self._saved()
+        path = self.store / f"{saved.id}.json"
+        envelope = saved.to_envelope()
+        invalid = (
+            1,
+            "",
+            "sessions: transcript must be a JSON list of message objects\n",
+        )
+
+        # An empty list is legitimate, but explicit non-list values are not
+        # transcripts, even when their Python truth value is false.
+        for messages in ({"role": "user"}, {}, "not a list", "", 0, False):
+            envelope["messages"] = messages
+            path.write_text(json.dumps(envelope), encoding="utf-8")
+            before = self._snapshot()
+            for args, expected in (
+                (("show", saved.id), invalid),
+                (("ls", "--json"), (0, "[]\n", "")),
+            ):
+                with self.subTest(messages=messages, args=args):
+                    self.assertEqual(self._run(*args), expected)
+                with self.subTest(messages=messages, args=args, check="store contents"):
+                    self.assertEqual(self._snapshot(), before)
+
+    def test_send_never_queues_for_sessions_with_non_list_message_containers(self):
+        saved = self._saved()
+        path = self.store / f"{saved.id}.json"
+        envelope = saved.to_envelope()
+        self._saved(command="chat")
+        invalid = (
+            1,
+            "",
+            "sessions: transcript must be a JSON list of message objects\n",
+        )
+
+        for messages in ({"role": "user"}, {}, "not a list", "", 0, False):
+            envelope["messages"] = messages
+            path.write_text(json.dumps(envelope), encoding="utf-8")
+            for target, expected in (
+                (saved.id, invalid),
+                ("latest", (1, "", NO_CODE_SESSION)),
+            ):
+                before = self._snapshot()
+                result = self._run("send", target, "do not queue this")
+                with self.subTest(messages=messages, target=target, check="diagnostic"):
+                    self.assertEqual(result, expected)
+                with self.subTest(
+                    messages=messages, target=target, check="store contents"
+                ):
+                    self.assertEqual(self._snapshot(), before)
+
 
 if __name__ == "__main__":
     unittest.main()
