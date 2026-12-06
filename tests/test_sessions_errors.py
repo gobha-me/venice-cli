@@ -3000,6 +3000,108 @@ class SessionsErrorTests(unittest.TestCase):
                     (self._run(*args), self._snapshot()), (expected, before)
                 )
 
+    def test_discovery_recovers_when_store_search_permission_is_restored(self):
+        saved = self._saved()
+        mailbox = self.store / saved.id / "mailbox"
+        mailbox.mkdir(parents=True)
+        (mailbox / "20260101T000000.000000-abcdef.msg").write_bytes(b"keep queued")
+        before = self._snapshot()
+        original_mode = stat.S_IMODE(self.store.stat().st_mode)
+
+        # Read permission alone lets directory enumeration see the filename,
+        # but does not let discovery read the envelope inside the directory.
+        for args, expected in (
+            (("ls",), (0, "", EMPTY_STORE)),
+            (("ls", "--json"), (0, "[]\n", "")),
+            (("send", "latest", "hello"), (1, "", NO_CODE_SESSION)),
+            (("send", "latest", ""), (1, "", NO_CODE_SESSION)),
+        ):
+            with self.subTest(args=args):
+                self.store.chmod(0o600)
+                try:
+                    self.assertEqual(
+                        (
+                            os.access(self.store, os.R_OK),
+                            os.access(self.store, os.X_OK),
+                        ),
+                        (True, False),
+                    )
+                    self.assertEqual(
+                        (self._run(*args), stat.S_IMODE(self.store.stat().st_mode)),
+                        (expected, 0o600),
+                    )
+                finally:
+                    self.store.chmod(original_mode)
+                self.assertEqual(self._snapshot(), before)
+
+        # The same committed envelope and queued message are discoverable again
+        # after restoring search permission. An empty steer now fails for its
+        # text, rather than for the absence of an accessible code session.
+        code, out, err = self._run("ls", "--json")
+        self.assertEqual(
+            (code, json.loads(out), err, self._snapshot()),
+            (
+                0,
+                [
+                    {
+                        "id": saved.id,
+                        "command": "code",
+                        "updated": saved.updated,
+                        "messages": 1,
+                        "model": "fixture-model",
+                        "pending": 1,
+                    }
+                ],
+                "",
+                before,
+            ),
+        )
+        self.assertEqual(
+            (self._run("send", "latest", ""), self._snapshot()),
+            ((2, "", "sessions: empty steering message\n"), before),
+        )
+
+    def test_rm_cannot_unlink_from_writable_store_without_search_permission(self):
+        self._saved(command="chat")
+        remaining = self._snapshot()
+        saved = self._saved()
+        mailbox = self.store / saved.id / "mailbox"
+        mailbox.mkdir(parents=True)
+        (mailbox / "20260101T000000.000000-abcdef.msg").write_bytes(b"keep until rm")
+        before = self._snapshot()
+        original_mode = stat.S_IMODE(self.store.stat().st_mode)
+        path = self.store / f"{saved.id}.json"
+        denied = PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(path))
+
+        # Unlink requires both write and search permission on the directory.
+        self.store.chmod(0o600)
+        try:
+            self.assertEqual(
+                (os.access(self.store, os.W_OK), os.access(self.store, os.X_OK)),
+                (True, False),
+            )
+            self.assertEqual(
+                (self._run("rm", saved.id), stat.S_IMODE(self.store.stat().st_mode)),
+                (
+                    (
+                        1,
+                        "",
+                        f"sessions: cannot delete session {saved.id!r}: {denied}\n",
+                    ),
+                    0o600,
+                ),
+            )
+        finally:
+            self.store.chmod(original_mode)
+        self.assertEqual(self._snapshot(), before)
+
+        # The failed attempt must not remove the envelope or its mailbox.
+        # Retrying after restoring permissions removes only the selected session.
+        self.assertEqual(
+            (self._run("rm", saved.id), self._snapshot()),
+            ((0, "", f"removed session '{saved.id}'.\n"), remaining),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
