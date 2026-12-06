@@ -707,6 +707,24 @@ class TestToolFitHarness(unittest.TestCase):
         self.assertFalse((path / "drafts").exists())
         self.assertIn("--no-mcp", self.commands[1][0])
 
+    def test_custom_yaml_without_optional_loader_fails_before_spending(self):
+        self.tasks.write_text(
+            "- id: code\n  description: Rename a shared helper.\n"
+            "  success_hint: Update every caller.\n",
+            encoding="utf-8",
+        )
+        self.answers = {"code": answer("yes")}
+
+        with mock.patch.dict(sys.modules, {"yaml": None}):
+            status, out, err = self.run_harness()
+
+        self.assertEqual(status, 1, err)
+        self.assertEqual(out, "")
+        self.assertIn("PyYAML", err)
+        self.assertIn("scripts/tool_fit/requirements.txt", err)
+        self.assertEqual(self.commands, [])
+        self.assertFalse(self.output.exists())
+
     @needs_yaml
     def test_yaml_tasks_allow_an_explicit_override_of_merged_defaults(self):
         self.tasks.write_text(
@@ -1058,6 +1076,28 @@ class TestToolFitHarness(unittest.TestCase):
                 self.assertNotEqual(status, 0, "invalid tool inventory must not certify a run")
                 self.assertEqual(out, "")
                 self.assertIn("tool-fit:", err)
+                self.assertEqual(list(self.output.iterdir()), [first])
+                self.assertEqual({file: file.read_bytes() for file in first.rglob("*") if file.is_file()},
+                                 original)
+
+    def test_malformed_usage_container_fails_cleanly_and_preserves_previous_run(self):
+        first, _ = self.read_report()
+        original = {file: file.read_bytes() for file in first.rglob("*") if file.is_file()}
+
+        # Null is the explicit representation of unavailable usage. Other
+        # non-object values cannot supply a trustworthy spend report.
+        for usage in ([], "unknown", 42, False):
+            with self.subTest(usage=usage):
+                self.commands.clear()
+                self.usage = usage
+
+                status, out, err = self.run_harness()
+
+                self.assertNotEqual(status, 0, err)
+                self.assertEqual(out, "")
+                self.assertIn("tool-fit:", err)
+                self.assertEqual([Path(command[0]).name for command, _ in self.commands],
+                                 ["gh", "venice"])
                 self.assertEqual(list(self.output.iterdir()), [first])
                 self.assertEqual({file: file.read_bytes() for file in first.rglob("*") if file.is_file()},
                                  original)

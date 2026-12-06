@@ -252,6 +252,36 @@ class TestToolFitChat(unittest.TestCase):
         self.assertEqual(set(notes), {"venice code"})
         self.assertIn("requests citations", notes["venice code"])
 
+    def test_unusable_configured_code_search_model_does_not_hide_native_chat_search(self):
+        # Code refuses to start if its enabled auxiliary search model cannot
+        # search. Chat search is independently available on the probe model.
+        self.client.get_json.return_value["data"].append({
+            "id": "no-search-model",
+            "model_spec": {"capabilities": {"supportsWebSearch": False}},
+        })
+        self.config["defaults"]["code"] = {"web_search": True, "assets": True}
+        for model in ("no-search-model", "missing-search-model"):
+            with self.subTest(model=model):
+                self.config["defaults"]["code"]["web_search_model"] = model
+                self.client.post_json.reset_mock()
+
+                rc, out, err = self.run_probe("--no-mcp", "--web-search", "on")
+
+                self.assertEqual(rc, 0, err)
+                self.assertIn(model, err)
+                self.client.post_json.assert_called_once()
+                reply = json.loads(out)
+                inventory = reply["tools_by_command"]
+                self.assertEqual(inventory["venice code"], [])
+                self.assertIn("venice_web_search", inventory["venice chat --tools"])
+                self.assertCountEqual(reply["tools"], inventory["venice chat --tools"])
+                self.assertEqual(set(reply["tool_notes_by_command"]), {"venice chat --tools"})
+                payload = self.client.post_json.call_args.args[1]
+                self.assertCountEqual([row["function"]["name"] for row in payload["tools"]],
+                                      reply["tools"])
+                self.assertEqual(payload["tool_choice"], "none")
+                self.assertEqual(payload["venice_parameters"]["enable_web_search"], "off")
+
     def test_explicit_selection_spans_code_chat_and_mcp_schemas(self):
         selected = ["read_file", "venice_image", "docs_find"]
 
@@ -401,6 +431,32 @@ class TestToolFitChat(unittest.TestCase):
             [row["function"]["name"] for row in payload["tools"]],
             set(inventory["venice chat --tools"]) | set(inventory["venice code"]),
         )
+
+    def test_standalone_code_rails_do_not_imply_planner_or_memory(self):
+        for scout, spawn in ((True, False), (False, True), (True, True), (False, False)):
+            with self.subTest(scout=scout, spawn=spawn):
+                self.config["defaults"]["code"] = {
+                    "planner": False, "scout": scout, "spawn": spawn,
+                }
+                self.client.post_json.reset_mock()
+
+                rc, out, err = self.run_probe("--no-mcp")
+
+                self.assertEqual(rc, 0, err)
+                self.client.post_json.assert_called_once()
+                reply = json.loads(out)
+                inventory = reply["tools_by_command"]
+                code_tools = set(inventory["venice code"])
+                self.assertEqual("venice_scout" in code_tools, scout)
+                self.assertEqual("venice_spawn" in code_tools, spawn)
+                self.assertTrue({"venice_merge", "memory_search", "task_list"}.isdisjoint(code_tools))
+                self.assertTrue({"venice_scout", "venice_spawn"}.isdisjoint(
+                    inventory["venice chat --tools"],
+                ))
+                payload = self.client.post_json.call_args.args[1]
+                self.assertCountEqual([row["function"]["name"] for row in payload["tools"]],
+                                      set(inventory["venice chat --tools"]) | code_tools)
+                self.assertEqual(payload["tool_choice"], "none")
 
     def test_review_schema_requires_enabled_config_and_usable_reviewer(self):
         self.client.get_json.return_value["data"].extend([
