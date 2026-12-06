@@ -2014,6 +2014,36 @@ class SessionsErrorTests(unittest.TestCase):
                     ):
                         self.assertEqual(self._snapshot(), snapshot)
 
+    def test_unescaped_newline_in_saved_message_is_rejected_without_queueing(self):
+        self.store.mkdir()
+        path = self.store / "broken.json"
+        # A hand-edited transcript may contain a literal newline inside a JSON
+        # string rather than an escaped newline. The surrounding JSON is intact.
+        path.write_bytes(
+            b'{"command":"code","messages":[{"role":"user","content":"first\nsecond"}]}'
+        )
+        mailbox = self.store / "broken" / "mailbox"
+        mailbox.mkdir(parents=True)
+        (mailbox / "20260101T000000.000000-abcdef.msg").write_bytes(b"keep queued")
+        before = self._snapshot()
+        diagnostic = (
+            f"sessions: invalid session JSON in {path}: "
+            "Invalid control character at: line 1 column 62 (char 61)\n"
+        )
+
+        # Direct steering must reject the same malformed document as show,
+        # even though the session file and a preexisting mailbox both exist.
+        for args, expected in (
+            (("show", "broken"), (1, "", diagnostic)),
+            (("ls", "--json"), (0, "[]\n", "")),
+            (("send", "latest", "hello"), (1, "", NO_CODE_SESSION)),
+            (("send", "broken", "hello"), (1, "", diagnostic)),
+        ):
+            with self.subTest(args=args):
+                self.assertEqual(
+                    (self._run(*args), self._snapshot()), (expected, before)
+                )
+
 
 if __name__ == "__main__":
     unittest.main()
