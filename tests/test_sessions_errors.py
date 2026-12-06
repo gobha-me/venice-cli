@@ -1278,6 +1278,63 @@ class SessionsErrorTests(unittest.TestCase):
             ((0, "", "removed session 'orphan'.\n"), after_removal),
         )
 
+    def test_corrupt_transcript_after_valid_turn_is_not_a_saved_session(self):
+        saved = self._saved(command="chat")
+        broken = self._saved()
+        path = self.store / f"{broken.id}.json"
+        envelope = broken.to_envelope()
+        mailbox = self.store / broken.id / "mailbox"
+        mailbox.parent.mkdir(mode=0o700)
+        mailbox.mkdir(mode=0o700)
+        (mailbox / "20260101T000000.000000-abcdef.msg").write_bytes(b"keep queued")
+        invalid = (
+            1,
+            "",
+            "sessions: transcript must be a JSON list of message objects\n",
+        )
+        valid_listing = [
+            {
+                "id": saved.id,
+                "command": saved.command,
+                "updated": saved.updated,
+                "messages": 1,
+                "model": saved.model,
+                "pending": 0,
+            }
+        ]
+
+        # A valid first message must not hide malformed later turns. Keep the
+        # unrelated saved chat and the corrupt code session's existing queue.
+        for bad_turn in (None, [], 42, {"content": "missing role"}):
+            envelope["messages"] = broken.messages + [bad_turn]
+            path.write_text(json.dumps(envelope), encoding="utf-8")
+            before = self._snapshot()
+            for args, expected in (
+                (("show", broken.id), invalid),
+                (("send", "latest", "hello"), (1, "", NO_CODE_SESSION)),
+            ):
+                with self.subTest(bad_turn=bad_turn, args=args, check="diagnostic"):
+                    self.assertEqual(self._run(*args), expected)
+                with self.subTest(bad_turn=bad_turn, args=args, check="store contents"):
+                    self.assertEqual(self._snapshot(), before)
+
+            with self.subTest(bad_turn=bad_turn, args=("ls", "--json")):
+                code, out, err = self._run("ls", "--json")
+                self.assertEqual(
+                    (code, err, json.loads(out), self._snapshot()),
+                    (0, "", valid_listing, before),
+                )
+
+            # Check the explicit send last so an erroneous write cannot cause
+            # later read-only checks to fail for the wrong reason.
+            with self.subTest(bad_turn=bad_turn, args=("send", broken.id, "hello")):
+                before_send = self._snapshot()
+                result = self._run("send", broken.id, "hello")
+                with self.subTest(check="diagnostic"):
+                    self.assertEqual(result, invalid)
+                with self.subTest(check="store contents"):
+                    self.assertEqual(self._snapshot(), before_send)
+
 
 if __name__ == "__main__":
     unittest.main()
