@@ -4688,6 +4688,45 @@ class SessionsErrorTests(unittest.TestCase):
                     ((2, "", "sessions: empty steering message\n"), repaired),
                 )
 
+    def test_corrupt_archive_name_is_rejected_even_if_falsey(self):
+        saved = self._saved_with_archive()
+        path = self.store / f"{saved.id}.json"
+        original = path.read_bytes()
+        invalid = (
+            1,
+            "",
+            "sessions: invalid context archive: context_archive entry ctx-000002 has invalid name\n",
+        )
+        # The optional archive name may be absent or a string, but an
+        # explicit number or boolean must not be silently discarded.
+        for name in (0, False, 123):
+            envelope = json.loads(original)
+            envelope["context_archive"][1]["name"] = name
+            path.write_text(json.dumps(envelope), encoding="utf-8")
+            before = self._snapshot()
+            for args, expected in (
+                (("show", saved.id), invalid),
+                (("ls",), (0, "", EMPTY_STORE)),
+                (("ls", "--json"), (0, "[]\n", "")),
+                (("send", "latest", ""), (1, "", NO_CODE_SESSION)),
+                (("send", saved.id, ""), invalid),
+            ):
+                with self.subTest(name=name, args=args):
+                    self.assertEqual(
+                        (self._run(*args), self._snapshot()), (expected, before)
+                    )
+
+        # Restoring the original envelope makes both targets valid again.
+        # Rejected empty input must not rewrite the restored archive.
+        path.write_bytes(original)
+        repaired = self._snapshot()
+        for target in (saved.id, "latest"):
+            with self.subTest(target=target, phase="repaired"):
+                self.assertEqual(
+                    (self._run("send", target, ""), self._snapshot()),
+                    ((2, "", "sessions: empty steering message\n"), repaired),
+                )
+
 
 if __name__ == "__main__":
     unittest.main()
