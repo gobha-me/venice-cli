@@ -3991,7 +3991,6 @@ class SessionsErrorTests(unittest.TestCase):
             ((1, "", f"sessions: no session named {broken_id!r}\n"), retained),
         )
 
-
     def test_scalar_json_is_not_a_saved_session(self):
         self.store.mkdir()
         path = self.store / "scalar.json"
