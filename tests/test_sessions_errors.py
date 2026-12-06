@@ -3870,6 +3870,61 @@ class SessionsErrorTests(unittest.TestCase):
             ),
         )
 
+    def test_rm_corrupt_session_preserves_longer_id_after_read_only_failure(self):
+        # Model two similar session IDs, one damaged and one still usable.
+        # Deletion must select the exact ID, never every matching prefix.
+        broken_id = "conversation"
+        retained_id = "conversation-retained"
+        saved = sessions.new_session(
+            "code", messages=[{"role": "user", "content": "retain"}]
+        )
+        saved.id = retained_id
+        sessions.save(saved)
+        retained_mailbox = self.store / retained_id / "mailbox"
+        retained_mailbox.mkdir(parents=True)
+        (retained_mailbox / "20260101T000000.000000-abcdef.msg").write_bytes(
+            b"retain queued message"
+        )
+        retained = self._snapshot()
+
+        path = self.store / f"{broken_id}.json"
+        path.write_bytes(b'{"unfinished":')
+        broken_mailbox = self.store / broken_id / "mailbox"
+        broken_mailbox.mkdir(parents=True)
+        (broken_mailbox / "20260101T000000.000000-abcdef.msg").write_bytes(
+            b"remove with damaged session"
+        )
+        before = self._snapshot()
+        original_mode = stat.S_IMODE(self.store.stat().st_mode)
+        self.store.chmod(0o555)
+        try:
+            self.assertFalse(os.access(self.store, os.W_OK))
+            denied = PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(path))
+            self.assertEqual(
+                (self._run("rm", broken_id), self._snapshot()),
+                (
+                    (
+                        1,
+                        "",
+                        f"sessions: cannot delete session {broken_id!r}: {denied}\n",
+                    ),
+                    before,
+                ),
+            )
+        finally:
+            self.store.chmod(original_mode)
+
+        self.assertEqual(
+            (self._run("rm", broken_id), self._snapshot()),
+            ((0, "", f"removed session {broken_id!r}.\n"), retained),
+        )
+        # A second rm must not fall through to the longer ID when the exact
+        # target is now absent. Its envelope and pending steer survive intact.
+        self.assertEqual(
+            (self._run("rm", broken_id), self._snapshot()),
+            ((1, "", f"sessions: no session named {broken_id!r}\n"), retained),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
