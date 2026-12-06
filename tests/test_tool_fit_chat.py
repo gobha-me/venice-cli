@@ -445,6 +445,28 @@ class TestToolFitChat(unittest.TestCase):
         self.attach.assert_not_called()
         self.client.post_json.assert_not_called()
 
+    def test_missing_mcp_sdk_blocks_selected_servers_but_not_local_only_probe(self):
+        with mock.patch.object(chat._mcp, "import_mcp", return_value=None) as sdk:
+            rc, out, err = self.run_probe("--mcp", "docs")
+
+            self.assertNotEqual(rc, 0, err)
+            self.assertEqual(out, "")
+            sdk.assert_called_once()
+            self.attach.assert_not_called()
+            self.client.post_json.assert_not_called()
+
+            sdk.reset_mock()
+            rc, out, err = self.run_probe("--no-mcp")
+
+        self.assertEqual(rc, 0, err)
+        sdk.assert_not_called()
+        self.attach.assert_not_called()
+        self.client.post_json.assert_called_once()
+        reply = json.loads(out)
+        self.assertIn("venice_image", reply["tools_by_command"]["venice chat --tools"])
+        self.assertIn("read_file", reply["tools_by_command"]["venice code"])
+        self.assertNotIn("docs_find", reply["tools"])
+
     def test_unknown_mcp_server_fails_before_attach_or_completion(self):
         rc, out, err = self.run_probe("--mcp", "missing")
 

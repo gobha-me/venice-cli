@@ -336,6 +336,22 @@ class TestToolFitHarness(unittest.TestCase):
         self.assertEqual([file.name for file in (path / "drafts").iterdir()], ["offline-preview.md"])
         self.assertEqual(report["results"], [{**task, **self.answers[task["id"]]} for task in TASKS])
 
+    def test_normalized_titles_deduplicate_combined_gap_and_feature_prefixes(self):
+        # An existing draft may have been triaged under an additional type prefix.
+        # Related work with a longer title must not suppress a distinct capability.
+        self.issues = [
+            {"title": "feat: [Tool-gap] Batch image export", "body": None},
+            {"title": "[tool-gap] Enhancement: Archive reader", "body": None},
+            {"title": "feat: [tool-gap] Project index performance", "body": None},
+        ]
+
+        path, report = self.read_report()
+
+        expected = ["offline-preview", "project-index"]
+        self.assertCountEqual([draft["key"] for draft in report["draft_issues"]], expected)
+        self.assertCountEqual([file.stem for file in (path / "drafts").iterdir()], expected)
+        self.assertEqual(report["results"], [{**task, **self.answers[task["id"]]} for task in TASKS])
+
     def test_open_issue_deduplicates_each_gap_it_marks(self):
         self.issues = [{
             "title": "Design archive improvements",
@@ -794,6 +810,51 @@ class TestToolFitHarness(unittest.TestCase):
                 self.assertIn("tool-fit:", err)
                 self.assertEqual([Path(command[0]).name for command, _ in self.commands],
                                  ["gh", "venice"])
+                self.assertEqual(list(self.output.iterdir()), [first])
+                self.assertEqual({file: file.read_bytes() for file in first.rglob("*") if file.is_file()},
+                                 original)
+
+    def test_invalid_tool_inventory_does_not_publish_reports_or_retry(self):
+        first, _ = self.read_report()
+        original = {file: file.read_bytes() for file in first.rglob("*") if file.is_file()}
+        run_command = self.run_command
+
+        cases = {
+            "command names must map to tool lists": {
+                "tools_by_command": {
+                    "venice chat --tools": "mcp_docs_search", "venice code": ["read_file"],
+                },
+            },
+            "command inventory includes an unexposed tool": {
+                "tools_by_command": {
+                    "venice chat --tools": ["mcp_docs_search", "venice_web_search"],
+                    "venice code": ["read_file", "document_preview"],
+                },
+            },
+            "exposed tool belongs to neither command": {
+                "tools": ["mcp_docs_search", "venice_web_search", "read_file", "document_preview"],
+            },
+        }
+        for case, inventory in cases.items():
+            with self.subTest(case=case):
+                self.commands.clear()
+
+                def bad_inventory(command, **kwargs):
+                    completed = run_command(command, **kwargs)
+                    if Path(command[0]).name == "venice":
+                        reply = json.loads(completed.stdout)
+                        reply.update(inventory)
+                        completed.stdout = json.dumps(reply)
+                    return completed
+
+                with mock.patch.object(self, "run_command", side_effect=bad_inventory):
+                    status, out, err = self.run_harness()
+
+                self.assertEqual([Path(command[0]).name for command, _ in self.commands],
+                                 ["gh", "venice"])
+                self.assertNotEqual(status, 0, "invalid tool inventory must not certify a run")
+                self.assertEqual(out, "")
+                self.assertIn("tool-fit:", err)
                 self.assertEqual(list(self.output.iterdir()), [first])
                 self.assertEqual({file: file.read_bytes() for file in first.rglob("*") if file.is_file()},
                                  original)
