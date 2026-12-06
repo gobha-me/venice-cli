@@ -12,12 +12,15 @@ from pathlib import Path
 from unittest import mock
 
 from scripts.tool_fit import run as tool_fit
+from tests import _drive
+from tests import _venice_fake_server as fake
 from venice import cli
 from venice.client import VeniceClient
 from venice.commands import chat
 
 
 needs_yaml = unittest.skipUnless(importlib.util.find_spec("yaml"), "PyYAML not installed")
+needs_openai = unittest.skipUnless(importlib.util.find_spec("openai"), "openai SDK not installed")
 
 TASKS = [
     {
@@ -197,6 +200,113 @@ class TestToolFitHarness(unittest.TestCase):
                     self.assertEqual(out, "")
                     self.assertIn("--max-spend", err)
                     self.assertEqual(list(self.output.iterdir()), [path])
+
+    @needs_openai
+    def test_bundled_tasks_through_real_launcher_and_loopback_api(self):
+        # Exercise the actual executable, stdin prompt, stdout envelope and
+        # HTTP request, rather than replacing the child with cli.main().
+        # No GitHub traffic, real provider, or ambient user configuration.
+        tasks = tool_fit.load_tasks(tool_fit.HERE / "tasks.yaml")
+        assessments = {task["id"]: answer("yes") for task in tasks}
+        assessments["asset-transparent"] = answer(
+            "limp", missing=[("batch-export", "Export all views at once.")],
+        )
+        assessments["asset-audio"] = answer(
+            "yes", time_savers=[("batch-export", "Export the generated audio together.")],
+        )
+        assessments["mcp-lookup"] = answer(
+            "no", missing=[("archive-reader", "Read the original documents.")],
+        )
+        self.issues = [{
+            "title": "Archive access", "body": "<!-- tool-fit-gap: archive-reader -->",
+        }]
+        home = self.tasks.parent / "home"
+        project = self.tasks.parent / "project"
+        home.mkdir()
+        project.mkdir()
+        catalog = [{
+            "id": "probe-model",
+            "model_spec": {
+                "traits": ["default"],
+                "capabilities": {"supportsFunctionCalling": True},
+                "availableContextTokens": 10_000,
+                "pricing": {"input": {"usd": 2}, "output": {"usd": 5}},
+            },
+        }]
+        real_run = subprocess.run
+        with fake.FakeVenice() as api:
+            api.set_models("text", catalog)
+            api.reply(json.dumps(assessments))
+            env = _drive.build_env(home, base_url=api.base_url)
+
+            def run_command(command, **kwargs):
+                if command[0] == "gh":
+                    return self.run_command(command, **kwargs)
+                self.assertEqual(Path(command[0]).name, "venice")
+                self.commands.append((command, kwargs.get("input")))
+                return real_run(command, env=env, cwd=project, timeout=20, **kwargs)
+
+            def run_at(cap):
+                self.commands.clear()
+                out, err = io.StringIO(), io.StringIO()
+                with mock.patch.object(tool_fit.subprocess, "run", side_effect=run_command), \
+                        contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    status = tool_fit.main([
+                        "--output-dir", str(self.output), "--max-spend", cap,
+                        "--max-tokens", "1000",
+                    ])
+                self.assertEqual([Path(command[0]).name for command, _ in self.commands],
+                                 ["gh", "venice"])
+                return status, out.getvalue().strip(), err.getvalue()
+
+            # Below the exact catalog bound, the child must stop at the free
+            # catalog lookup; even a queued successful answer cannot spend.
+            status, out, err = run_at("0.024999")
+            self.assertNotEqual(status, 0, err)
+            self.assertEqual(out, "")
+            self.assertEqual(api.paths, ["/models"])
+            self.assertEqual(list(self.output.iterdir()), [])
+
+            # (10,000 * $2 + 1,000 * $5) per million tokens = $0.025.
+            status, out, err = run_at("0.025")
+            self.assertEqual(status, 0, err)
+            self.assertEqual(api.paths, ["/models", "/models", "/chat/completions"])
+            payload, = api.bodies("/chat/completions")
+            self.assertEqual(payload["model"], "probe-model")
+            self.assertEqual(payload["tool_choice"], "none")
+            self.assertEqual(payload["max_tokens"], 1000)
+            self.assertEqual(payload["venice_parameters"]["enable_web_search"], "off")
+            prompt = payload["messages"][1]["content"]
+            for task in tasks:
+                for value in task.values():
+                    self.assertIn(value, prompt)
+            path = Path(out)
+            report = json.loads((path / "report.json").read_text(encoding="utf-8"))
+            self.assertEqual(report["results"], [{**task, **assessments[task["id"]]}
+                                                 for task in tasks])
+            self.assertEqual(report["effective_max_spend_usd"], 0.025)
+            self.assertEqual(report["cost_upper_bound_usd"], 0.025)
+            self.assertAlmostEqual(report["usage"]["billed_total"], 0.000037)
+            self.assertEqual([draft["key"] for draft in report["draft_issues"]], ["batch-export"])
+            self.assertEqual([file.name for file in (path / "drafts").iterdir()], ["batch-export.md"])
+            draft = (path / "drafts" / "batch-export.md").read_text(encoding="utf-8")
+            self.assertIn('labels: ["tool-gap"]', draft)
+            self.assertIn("Export all views at once.", draft)
+            self.assertIn("Export the generated audio together.", draft)
+            self.assertIn("batch-export", (path / "report.md").read_text(encoding="utf-8"))
+            original = {file: file.read_bytes() for file in path.rglob("*") if file.is_file()}
+
+            # If the provider disregards tool_choice, a tool request after the
+            # assessment must not execute or replace previously published data.
+            api.reply_tool_call("venice_models", {"type": "image"})
+            status, out, err = run_at("0.025")
+            self.assertNotEqual(status, 0, err)
+            self.assertEqual(out, "")
+            self.assertEqual(api.paths, ["/models", "/models", "/chat/completions",
+                                         "/models", "/chat/completions"])
+            self.assertEqual(list(self.output.iterdir()), [path])
+            self.assertEqual({file: file.read_bytes() for file in path.rglob("*") if file.is_file()},
+                             original)
 
     def test_writes_reports_and_one_local_draft_per_new_gap(self):
         self.issues = [
