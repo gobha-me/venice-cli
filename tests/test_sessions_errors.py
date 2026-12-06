@@ -2968,6 +2968,38 @@ class SessionsErrorTests(unittest.TestCase):
             ),
         )
 
+    def test_nested_backup_is_not_a_session_in_an_otherwise_empty_store(self):
+        saved = self._saved()
+        backups = self.store / "backups"
+        backups.mkdir()
+        filename = f"{saved.id}.json"
+        (self.store / filename).rename(backups / filename)
+        before = self._snapshot()
+
+        # A valid envelope in a nested backup directory is not a committed
+        # session at the store root. No command should discover or alter it.
+        for args, expected in (
+            (("ls",), (0, "", EMPTY_STORE)),
+            (("ls", "--json"), (0, "[]\n", "")),
+            (
+                ("show", saved.id),
+                (1, "", f"sessions: no session '{saved.id}' in {self.store}\n"),
+            ),
+            (
+                ("send", saved.id, "hello"),
+                (1, "", f"sessions: no session named '{saved.id}'\n"),
+            ),
+            (("send", "latest", "hello"), (1, "", NO_CODE_SESSION)),
+            (
+                ("rm", saved.id),
+                (1, "", f"sessions: no session named '{saved.id}'\n"),
+            ),
+        ):
+            with self.subTest(args=args):
+                self.assertEqual(
+                    (self._run(*args), self._snapshot()), (expected, before)
+                )
+
 
 if __name__ == "__main__":
     unittest.main()
