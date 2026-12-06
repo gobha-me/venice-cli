@@ -210,6 +210,47 @@ class SessionsErrorTests(unittest.TestCase):
         self.assertFalse(broken.exists())
         self.assertEqual(self._snapshot(), expected)
 
+    def test_removing_last_valid_session_leaves_corrupt_only_store(self):
+        saved = self._saved()
+        broken = self.store / "broken.json"
+        broken.write_bytes(b'{"unfinished":')
+        expected = {
+            broken.name: (stat.S_IMODE(broken.stat().st_mode), broken.read_bytes())
+        }
+        mailbox = self.store / saved.id / "mailbox"
+        mailbox.mkdir(parents=True)
+        (mailbox / "20260101T000000.000000-abcdef.msg").write_bytes(
+            b"remove with session"
+        )
+
+        self.assertEqual(
+            (self._run("rm", saved.id), self._snapshot()),
+            ((0, "", f"removed session '{saved.id}'.\n"), expected),
+        )
+        # The remaining corrupt file must not be mistaken for a saved session,
+        # and neither a stale ID nor latest may recreate the removed mailbox.
+        for args, result in (
+            (("ls",), (0, "", EMPTY_STORE)),
+            (("ls", "--json"), (0, "[]\n", "")),
+            (
+                ("show", saved.id),
+                (1, "", f"sessions: no session '{saved.id}' in {self.store}\n"),
+            ),
+            (
+                ("send", saved.id, "hello"),
+                (1, "", f"sessions: no session named '{saved.id}'\n"),
+            ),
+            (("send", "latest", "hello"), (1, "", NO_CODE_SESSION)),
+            (
+                ("rm", saved.id),
+                (1, "", f"sessions: no session named '{saved.id}'\n"),
+            ),
+        ):
+            with self.subTest(args=args):
+                self.assertEqual(
+                    (self._run(*args), self._snapshot()), (result, expected)
+                )
+
     def _assert_empty_message_rejected(self, text, *, stdin=""):
         saved = self._saved()
         before = self._snapshot()
@@ -1088,6 +1129,28 @@ class SessionsErrorTests(unittest.TestCase):
                     self.assertEqual(
                         (
                             self._run("send", target, message, stdin=stdin),
+                            self._snapshot(),
+                        ),
+                        ((2, "", "sessions: empty steering message\n"), before),
+                    )
+
+    def test_empty_steer_preserves_read_only_mailbox_modes_and_contents(self):
+        saved = self._saved()
+        mailbox = self.store / saved.id / "mailbox"
+        mailbox.mkdir(parents=True)
+        (mailbox / "20260101T000000.000000-abcdef.msg").write_bytes(b"keep queued")
+        for directory in (mailbox.parent, mailbox):
+            self.addCleanup(directory.chmod, stat.S_IMODE(directory.stat().st_mode))
+            directory.chmod(0o555)
+
+        before = self._snapshot()
+        # A rejected send must not chmod either directory to prepare a write.
+        for target in (saved.id, "latest"):
+            for text, stdin in (("", ""), ("-", " \t\n")):
+                with self.subTest(target=target, text=text):
+                    self.assertEqual(
+                        (
+                            self._run("send", target, text, stdin=stdin),
                             self._snapshot(),
                         ),
                         ((2, "", "sessions: empty steering message\n"), before),
