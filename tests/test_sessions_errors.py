@@ -3358,6 +3358,91 @@ class SessionsErrorTests(unittest.TestCase):
                 ),
             )
 
+    def test_cli_process_empty_default_store_ignores_populated_override(self):
+        saved = self._saved()
+        before = self._snapshot()
+        default_store = self.root / ".config" / "venice" / "sessions"
+
+        # Start a fresh interpreter so the default is derived from the isolated
+        # HOME, not the HOME at which this test module imported the CLI.
+        for override in (None, ""):
+            env = dict(os.environ)
+            if override is None:
+                env.pop("VENICE_SESSIONS_DIR")
+            else:
+                env["VENICE_SESSIONS_DIR"] = override
+            with mock.patch.dict(os.environ, env, clear=True):
+                for args, expected in (
+                    (("ls",), (0, "", EMPTY_STORE)),
+                    (("ls", "--json"), (0, "[]\n", "")),
+                    (
+                        ("show", saved.id),
+                        (
+                            1,
+                            "",
+                            f"sessions: no session {saved.id!r} in {default_store}\n",
+                        ),
+                    ),
+                    (
+                        ("send", saved.id, "hello"),
+                        (1, "", f"sessions: no session named {saved.id!r}\n"),
+                    ),
+                    (
+                        ("rm", saved.id),
+                        (1, "", f"sessions: no session named {saved.id!r}\n"),
+                    ),
+                    (("send", "latest", "hello"), (1, "", NO_CODE_SESSION)),
+                ):
+                    with self.subTest(override=override, args=args):
+                        self.assertEqual(
+                            (
+                                self._run_sessions_process(*args),
+                                default_store.exists(),
+                                self._snapshot(),
+                            ),
+                            (expected, False, before),
+                        )
+
+    def test_cli_process_default_read_only_store_rejects_rm_and_empty_steer(self):
+        self.store = self.root / ".config" / "venice" / "sessions"
+        with mock.patch.dict(os.environ, {"VENICE_SESSIONS_DIR": str(self.store)}):
+            saved = self._saved()
+        path = self.store / f"{saved.id}.json"
+        mode = stat.S_IMODE(self.store.stat().st_mode)
+        self.store.chmod(0o555)
+        self.addCleanup(self.store.chmod, mode)
+        self.assertFalse(os.access(self.store, os.W_OK), "fixture must deny writes")
+        before = self._snapshot()
+        denied = PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(path))
+
+        env = dict(os.environ)
+        env.pop("VENICE_SESSIONS_DIR")
+        with mock.patch.dict(os.environ, env, clear=True):
+            for args, expected in (
+                (
+                    ("rm", saved.id),
+                    (
+                        1,
+                        "",
+                        f"sessions: cannot delete session {saved.id!r}: {denied}\n",
+                    ),
+                ),
+                (
+                    ("send", saved.id, "-"),
+                    (2, "", "sessions: empty steering message\n"),
+                ),
+                (("send", "latest", ""), (2, "", "sessions: empty steering message\n")),
+            ):
+                with self.subTest(args=args):
+                    self.assertEqual(
+                        (
+                            self._run_sessions_process(*args),
+                            stat.S_IMODE(self.store.stat().st_mode),
+                            self._snapshot(),
+                        ),
+                        (expected, 0o555, before),
+                    )
+
 
 if __name__ == "__main__":
     unittest.main()
