@@ -3992,5 +3992,41 @@ class SessionsErrorTests(unittest.TestCase):
         )
 
 
+    def test_scalar_json_is_not_a_saved_session(self):
+        self.store.mkdir()
+        path = self.store / "scalar.json"
+        malformed = (
+            1,
+            "",
+            "sessions: session 'scalar' is malformed (expected an envelope)\n",
+        )
+        # JSON numbers and booleans are syntactically valid documents but
+        # cannot describe a saved session, including falsey scalar values.
+        for payload in (b"false", b"true", b"0", b"1.25"):
+            path.write_bytes(payload)
+            before = self._snapshot()
+            for args, expected in (
+                (("show", "scalar"), malformed),
+                (("ls",), (0, "", EMPTY_STORE)),
+                (("ls", "--json"), (0, "[]\n", "")),
+                (("send", "latest", "hello"), (1, "", NO_CODE_SESSION)),
+                (("send", "scalar", "hello"), malformed),
+            ):
+                with self.subTest(payload=payload, args=args):
+                    self.assertEqual(
+                        (self._run(*args), self._snapshot()), (expected, before)
+                    )
+            with self.subTest(payload=payload, action="remove"):
+                self.assertEqual(
+                    (self._run("rm", "scalar"), self._snapshot()),
+                    ((0, "", "removed session 'scalar'.\n"), {}),
+                )
+            with self.subTest(payload=payload, action="remove again"):
+                self.assertEqual(
+                    (self._run("rm", "scalar"), self._snapshot()),
+                    ((1, "", "sessions: no session named 'scalar'\n"), {}),
+                )
+
+
 if __name__ == "__main__":
     unittest.main()
