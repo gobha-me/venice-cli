@@ -224,6 +224,36 @@ class SessionsErrorTests(unittest.TestCase):
         self.assertEqual(self._run("send", "latest", "hello"), (1, "", NO_CODE_SESSION))
         self.assertEqual(self._snapshot(), before)
 
+    def test_empty_message_for_named_chat_differs_from_missing_latest_target(self):
+        saved = self._saved(command="chat")
+        before = self._snapshot()
+        # Explicit IDs can resolve chat sessions, even though latest is
+        # code-only. Invalid text must not create a mailbox for either target.
+        for target, expected in (
+            (saved.id, (2, "", "sessions: empty steering message\n")),
+            ("latest", (1, "", NO_CODE_SESSION)),
+        ):
+            for message, stdin in (("", ""), ("-", " \t\n")):
+                with self.subTest(target=target, message=message):
+                    self.assertEqual(
+                        (
+                            self._run("send", target, message, stdin=stdin),
+                            self._snapshot(),
+                        ),
+                        (expected, before),
+                    )
+
+        # Once the explicitly named session is removed, the same empty
+        # message must report a missing target rather than an empty message.
+        self.assertEqual(
+            (self._run("rm", saved.id), self._snapshot()),
+            ((0, "", f"removed session '{saved.id}'.\n"), {}),
+        )
+        self.assertEqual(
+            (self._run("send", saved.id, ""), self._snapshot()),
+            ((1, "", f"sessions: no session named '{saved.id}'\n"), {}),
+        )
+
     def test_show_invalid_json_reports_the_error_without_changing_the_file(self):
         self.store.mkdir()
         path = self.store / "broken.json"
@@ -716,6 +746,34 @@ class SessionsErrorTests(unittest.TestCase):
             self.assertEqual(self._snapshot(), before)
         finally:
             self.store.chmod(original_mode)
+
+    def test_rm_writable_store_under_read_only_parent(self):
+        self._saved(command="chat")
+        remaining = self._snapshot()
+        saved = self._saved()
+        mailbox = self.store / saved.id / "mailbox"
+        mailbox.mkdir(parents=True)
+        (mailbox / "20260101T000000.000000-abcdef.msg").write_bytes(
+            b"remove with session"
+        )
+        original_mode = stat.S_IMODE(self.root.stat().st_mode)
+        self.root.chmod(0o500)
+        try:
+            self.assertFalse(os.access(self.root, os.W_OK))
+            self.assertTrue(os.access(self.store, os.W_OK))
+            # Unlinking entries in the store requires store-directory write
+            # access, not write access to its parent. Contrast with read-only
+            # store tests: a writable store remains removable in this case.
+            self.assertEqual(
+                (
+                    self._run("rm", saved.id),
+                    self._snapshot(),
+                    stat.S_IMODE(self.root.stat().st_mode),
+                ),
+                ((0, "", f"removed session '{saved.id}'.\n"), remaining, 0o500),
+            )
+        finally:
+            self.root.chmod(original_mode)
 
     def test_send_latest_with_only_corrupt_sessions_preserves_bytes_without_mailbox(
         self,
