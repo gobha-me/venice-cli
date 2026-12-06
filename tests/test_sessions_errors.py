@@ -2887,6 +2887,87 @@ class SessionsErrorTests(unittest.TestCase):
                     ((1, "", diagnostic), payload, before),
                 )
 
+    def test_read_only_store_allows_existing_mailbox_send_but_not_session_removal(self):
+        saved = self._saved()
+        mailbox = self.store / saved.id / "mailbox"
+        mailbox.mkdir(parents=True)
+        mailbox.parent.chmod(0o700)
+        mailbox.chmod(0o700)
+        queued = mailbox / "20260101T000000.000000-abcdef.msg"
+        queued.write_bytes(b"keep earlier steer")
+        queued.chmod(0o600)
+        before = self._snapshot()
+        original_mode = stat.S_IMODE(self.store.stat().st_mode)
+        self.store.chmod(0o555)
+        self.addCleanup(self.store.chmod, original_mode)
+        self.assertEqual(
+            (os.access(self.store, os.W_OK), os.access(mailbox, os.W_OK)),
+            (False, True),
+        )
+
+        # Only creation/removal of entries in the store root is blocked.
+        # A pre-existing writable mailbox can still accept a valid steer.
+        result = self._run("send", "latest", "next turn")
+        after = self._snapshot()
+        additions = [
+            (Path(name).parent, Path(name).suffix, entry)
+            for name, entry in after.items()
+            if name not in before
+        ]
+        self.assertEqual(
+            (result, {name: after.get(name) for name in before}, additions),
+            (
+                (
+                    0,
+                    "",
+                    f"queued steering message for session {saved.id} (2 pending)\n",
+                ),
+                before,
+                [(mailbox.relative_to(self.store), ".msg", (0o600, b"next turn"))],
+            ),
+        )
+
+        # The failed rm must preserve both messages, even though it has
+        # enough filesystem permission to delete files in the mailbox.
+        path = self.store / f"{saved.id}.json"
+        denied = PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(path))
+        for args, expected in (
+            (("send", saved.id, "-"), (2, "", "sessions: empty steering message\n")),
+            (
+                ("rm", saved.id),
+                (1, "", f"sessions: cannot delete session {saved.id!r}: {denied}\n"),
+            ),
+        ):
+            with self.subTest(args=args):
+                self.assertEqual(
+                    (
+                        self._run(*args, stdin=" \n\t"),
+                        self._snapshot(),
+                        stat.S_IMODE(self.store.stat().st_mode),
+                    ),
+                    (expected, after, 0o555),
+                )
+
+        code, out, err = self._run("ls", "--json")
+        self.assertEqual(
+            (code, json.loads(out), err, self._snapshot()),
+            (
+                0,
+                [
+                    {
+                        "id": saved.id,
+                        "command": "code",
+                        "updated": saved.updated,
+                        "messages": 1,
+                        "model": "fixture-model",
+                        "pending": 2,
+                    }
+                ],
+                "",
+                after,
+            ),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
