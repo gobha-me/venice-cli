@@ -2292,6 +2292,67 @@ class SessionsErrorTests(unittest.TestCase):
                 )
                 self.assertEqual(self._snapshot(), before)
 
+    def test_latest_send_does_not_fall_back_after_write_failure_and_can_retry(self):
+        older = self._saved()
+        newest = self._saved()
+        # Fix recency independently of wall-clock resolution or filesystem order.
+        for session, stamp in (
+            (older, "2026-01-01T00:00:00+00:00"),
+            (newest, "2026-01-02T00:00:00+00:00"),
+        ):
+            envelope = session.to_envelope()
+            envelope["updated"] = stamp
+            (self.store / f"{session.id}.json").write_text(
+                json.dumps(envelope), encoding="utf-8"
+            )
+        older_mailbox = self.store / older.id / "mailbox"
+        older_mailbox.mkdir(parents=True, mode=0o700)
+        (older_mailbox / "20260101T000000.000000-abcdef.msg").write_bytes(
+            b"keep earlier steer"
+        )
+        before = self._snapshot()
+        original_mode = stat.S_IMODE(self.store.stat().st_mode)
+        denied = PermissionError(
+            errno.EACCES, os.strerror(errno.EACCES), str(self.store / newest.id)
+        )
+        self.store.chmod(0o555)
+        try:
+            self.assertEqual(
+                (os.access(self.store, os.W_OK), os.access(older_mailbox, os.W_OK)),
+                (False, True),
+            )
+            # A write failure for the newest code session is not a reason to
+            # steer an older session whose existing mailbox is still writable.
+            self.assertEqual(
+                (self._run("send", "latest", "failed attempt"), self._snapshot()),
+                ((1, "", f"sessions: could not queue message: {denied}\n"), before),
+            )
+        finally:
+            self.store.chmod(original_mode)
+
+        result = self._run("send", "latest", "retry only")
+        mailbox = self.store / newest.id / "mailbox"
+        messages = [(path.suffix, path.read_bytes()) for path in mailbox.glob("*")]
+        remaining = {
+            name: entry
+            for name, entry in self._snapshot().items()
+            if Path(name).parts[0] != newest.id
+        }
+        # Only the retried message may appear, and no earlier queue or session
+        # envelope may have been lost or changed during either attempt.
+        self.assertEqual(
+            (result, messages, remaining),
+            (
+                (
+                    0,
+                    "",
+                    f"queued steering message for session {newest.id} (1 pending)\n",
+                ),
+                [(".msg", b"retry only")],
+                before,
+            ),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
