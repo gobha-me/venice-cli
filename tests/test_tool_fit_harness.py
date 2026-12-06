@@ -282,6 +282,38 @@ class TestToolFitHarness(unittest.TestCase):
         self.assertIn("No new gaps to draft.", markdown)
         self.assertEqual(markdown.count("None reported."), 2 * len(TASKS))
 
+    def test_practical_task_time_saver_is_drafted_and_deduplicated_on_next_run(self):
+        # A task can be entirely practical and still have a useful tool gap.
+        # The emitted draft should identify that gap when subsequently filed.
+        self.answers = {task["id"]: answer("yes") for task in TASKS}
+        self.answers["code"] = answer(
+            "yes", time_savers=[("caller-preview", "Preview the affected callers in one view.")],
+        )
+
+        first, report = self.read_report()
+
+        self.assertEqual([row["can_do"] for row in report["results"]], ["yes"] * len(TASKS))
+        self.assertEqual([row["key"] for row in report["draft_issues"]], ["caller-preview"])
+        draft = report["draft_issues"][0]
+        self.assertEqual(draft["labels"], ["tool-gap"])
+        self.assertIn("**Time-saver**", draft["body"])
+        self.assertIn("Preview the affected callers in one view.", draft["body"])
+        local = first / "drafts" / "caller-preview.md"
+        original = local.read_bytes()
+
+        # Simulate the operator filing the draft with a more descriptive title.
+        # Its generated gap marker, not the original title, must deduplicate it.
+        self.issues = [{"title": "Show migration call sites together", "body": draft["body"]}]
+        self.commands.clear()
+        second, repeated = self.read_report()
+
+        self.assertNotEqual(first, second)
+        self.assertEqual(repeated["results"], report["results"])
+        self.assertEqual(repeated["draft_issues"], [])
+        self.assertFalse((second / "drafts").exists())
+        self.assertEqual(local.read_bytes(), original)
+        self.assertEqual([Path(command[0]).name for command, _ in self.commands], ["gh", "venice"])
+
     def test_existing_issue_with_same_draft_title_suppresses_new_draft(self):
         self.issues = [{"title": "Tool gap: batch image export", "body": None}]
 
@@ -722,6 +754,35 @@ class TestToolFitHarness(unittest.TestCase):
         self.assertEqual(out, "")
         self.assertIn("tool-fit:", err)
         self.assertEqual(list(self.output.iterdir()), [])
+
+    def test_malformed_probe_envelope_never_publishes_or_retries(self):
+        first, _ = self.read_report()
+        original = {file: file.read_bytes() for file in first.rglob("*") if file.is_file()}
+        run_command = self.run_command
+
+        # A successful subprocess exit is not enough: the machine-readable
+        # output still has to contain a text assessment before publishing.
+        for envelope in (None, [], {}, {"final": None}, {"final": {}}, {"final": 42}):
+            with self.subTest(envelope=envelope):
+                self.commands.clear()
+
+                def bad_reply(command, **kwargs):
+                    completed = run_command(command, **kwargs)
+                    if Path(command[0]).name == "venice":
+                        completed.stdout = json.dumps(envelope)
+                    return completed
+
+                with mock.patch.object(self, "run_command", side_effect=bad_reply):
+                    status, out, err = self.run_harness()
+
+                self.assertEqual(status, 1, err)
+                self.assertEqual(out, "")
+                self.assertIn("tool-fit:", err)
+                self.assertEqual([Path(command[0]).name for command, _ in self.commands],
+                                 ["gh", "venice"])
+                self.assertEqual(list(self.output.iterdir()), [first])
+                self.assertEqual({file: file.read_bytes() for file in first.rglob("*") if file.is_file()},
+                                 original)
 
     def test_failed_draft_write_preserves_previously_published_report(self):
         path, _ = self.read_report()
