@@ -1628,6 +1628,72 @@ class SessionsErrorTests(unittest.TestCase):
             with self.subTest(constant=constant, check="store contents"):
                 self.assertEqual(self._snapshot(), before)
 
+    def test_uncommitted_session_save_is_not_a_saved_session(self):
+        # A complete envelope can exist under .tmp just before atomic rename.
+        # It must not become visible or steerable until the save commits.
+        self.store.mkdir()
+        saved = sessions.new_session("code", messages=[])
+        temporary = self.store / f"{saved.id}.tmp"
+        temporary.write_text(json.dumps(saved.to_envelope()), encoding="utf-8")
+        before = self._snapshot()
+
+        for args, expected in (
+            (("ls",), (0, "", EMPTY_STORE)),
+            (("ls", "--json"), (0, "[]\n", "")),
+            (
+                ("show", saved.id),
+                (1, "", f"sessions: no session '{saved.id}' in {self.store}\n"),
+            ),
+            (
+                ("send", saved.id, "hello"),
+                (1, "", f"sessions: no session named '{saved.id}'\n"),
+            ),
+            (("send", "latest", "hello"), (1, "", NO_CODE_SESSION)),
+            (
+                ("rm", saved.id),
+                (1, "", f"sessions: no session named '{saved.id}'\n"),
+            ),
+        ):
+            with self.subTest(args=args, check="diagnostic"):
+                self.assertEqual(self._run(*args), expected)
+            with self.subTest(args=args, check="store contents"):
+                self.assertEqual(self._snapshot(), before)
+
+    def test_corrupt_committed_save_does_not_fall_back_to_temporary_envelope(self):
+        saved = self._saved()
+        committed = self.store / f"{saved.id}.json"
+        temporary = committed.with_suffix(".tmp")
+        temporary.write_bytes(committed.read_bytes())
+        committed.write_bytes(b"{")
+        before = self._snapshot()
+        diagnostic = (
+            f"sessions: invalid session JSON in {committed}: "
+            "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)\n"
+        )
+
+        for args, expected in (
+            (("show", saved.id), (1, "", diagnostic)),
+            (("ls", "--json"), (0, "[]\n", "")),
+            (("send", "latest", "hello"), (1, "", NO_CODE_SESSION)),
+            (("send", saved.id, "hello"), (1, "", diagnostic)),
+        ):
+            with self.subTest(args=args, check="diagnostic"):
+                self.assertEqual(self._run(*args), expected)
+            with self.subTest(args=args, check="store contents"):
+                self.assertEqual(self._snapshot(), before)
+
+        # Removing the corrupt committed envelope must not promote or remove
+        # the separate temporary file, and the session must remain absent.
+        after = {temporary.name: before[temporary.name]}
+        self.assertEqual(
+            (self._run("rm", saved.id), self._snapshot()),
+            ((0, "", f"removed session '{saved.id}'.\n"), after),
+        )
+        self.assertEqual(
+            (self._run("send", "latest", "hello"), self._snapshot()),
+            ((1, "", NO_CODE_SESSION), after),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
