@@ -6,6 +6,7 @@ import io
 import json
 import os
 import stat
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -3220,6 +3221,42 @@ class SessionsErrorTests(unittest.TestCase):
         pending = {row["id"]: row["pending"] for row in json.loads(out)}
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(pending, {saved.id: 1, other.id: 0})
+
+    def test_cli_process_distinguishes_empty_stdin_from_missing_target(self):
+        saved = self._saved()
+        before = self._snapshot()
+        # Exercise the module entry point with real OS pipes rather than
+        # StringIO. This also checks the exit status seen by shell scripts.
+        env = dict(os.environ, PYTHONPATH=str(Path(cli.__file__).resolve().parents[1]))
+        command = [sys.executable, "-B", "-m", "venice", "sessions", "send"]
+        empty = (2, "", "sessions: empty steering message\n")
+        cases = (
+            (saved.id, "-", {"stdin": subprocess.DEVNULL}, empty),
+            ("latest", "-", {"input": ""}, empty),
+            (saved.id, "-", {"input": " \r\n\t"}, empty),
+            (saved.id, "", {"input": "must not be queued"}, empty),
+            (
+                "absent",
+                "-",
+                {"stdin": subprocess.DEVNULL},
+                (1, "", "sessions: no session named 'absent'\n"),
+            ),
+        )
+        for target, message, stdin, expected in cases:
+            with self.subTest(target=target, message=message, stdin=stdin):
+                result = subprocess.run(
+                    [*command, target, message],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                    check=False,
+                    **stdin,
+                )
+                self.assertEqual(
+                    (result.returncode, result.stdout, result.stderr, self._snapshot()),
+                    (*expected, before),
+                )
 
 
 if __name__ == "__main__":
