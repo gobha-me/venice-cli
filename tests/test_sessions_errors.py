@@ -255,6 +255,53 @@ class SessionsErrorTests(unittest.TestCase):
             ((1, "", f"sessions: no session named '{saved.id}'\n"), {}),
         )
 
+    def test_utf16le_saved_envelope_is_corrupt_until_reencoded(self):
+        saved = self._saved()
+        path = self.store / f"{saved.id}.json"
+        original = path.read_bytes()
+        # A text editor can save valid JSON in UTF-16LE without a BOM. The
+        # store uses UTF-8, so the embedded NUL after the opening brace must
+        # be reported as invalid JSON, not auto-detected as another encoding.
+        path.write_bytes(original.decode("utf-8").encode("utf-16-le"))
+        before = self._snapshot()
+        invalid = (
+            1,
+            "",
+            (
+                f"sessions: invalid session JSON in {path}: "
+                "Expecting property name enclosed in double quotes: "
+                "line 1 column 2 (char 1)\n"
+            ),
+        )
+
+        for args, expected in (
+            (("show", saved.id), invalid),
+            (("ls",), (0, "", EMPTY_STORE)),
+            (("ls", "--json"), (0, "[]\n", "")),
+            (("send", "latest", "hello"), (1, "", NO_CODE_SESSION)),
+            (("send", saved.id, "hello"), invalid),
+        ):
+            with self.subTest(args=args):
+                self.assertEqual(
+                    (self._run_sessions_process(*args), self._snapshot()),
+                    (expected, before),
+                )
+
+        path.write_bytes(original)
+        repaired = self._snapshot()
+        self.assertEqual(
+            (self._run("send", "latest", ""), self._snapshot()),
+            ((2, "", "sessions: empty steering message\n"), repaired),
+        )
+        self.assertEqual(
+            (self._run("rm", saved.id), self._snapshot()),
+            ((0, "", f"removed session '{saved.id}'.\n"), {}),
+        )
+        self.assertEqual(
+            (self._run("show", saved.id), self._snapshot()),
+            ((1, "", f"sessions: no session '{saved.id}' in {self.store}\n"), {}),
+        )
+
     def test_show_invalid_json_reports_the_error_without_changing_the_file(self):
         self.store.mkdir()
         path = self.store / "broken.json"
@@ -661,6 +708,41 @@ class SessionsErrorTests(unittest.TestCase):
             (self._run("ls"), self._snapshot()),
             ((0, listing + "  (1 pending)\n", ""), after),
         )
+
+    def test_empty_steer_preserves_non_message_directory_in_mailbox(self):
+        saved = self._saved()
+        mailbox = self.store / saved.id / "mailbox"
+        mailbox.mkdir(parents=True)
+        # Only committed regular message files count as pending. A directory
+        # with the same suffix may contain unrelated manual backup data.
+        queued = mailbox / "20260101T000000.000000-abcdef.msg"
+        queued.write_bytes(b"retain queued message")
+        backup = mailbox / "20260101T000001.000000-abcdef.msg"
+        backup.mkdir()
+        (backup / "notes.txt").write_bytes(b"retain backup data")
+        before = self._snapshot()
+        expected_listing = [
+            {
+                "id": saved.id,
+                "command": "code",
+                "updated": saved.updated,
+                "messages": 1,
+                "model": "fixture-model",
+                "pending": 1,
+            }
+        ]
+
+        for target in (saved.id, "latest"):
+            with self.subTest(target=target):
+                self.assertEqual(
+                    (self._run("send", target, "-", stdin=" \t\n"), self._snapshot()),
+                    ((2, "", "sessions: empty steering message\n"), before),
+                )
+                code, out, err = self._run("ls", "--json")
+                self.assertEqual(
+                    (code, json.loads(out), err, self._snapshot()),
+                    (0, expected_listing, "", before),
+                )
 
     def test_send_read_only_store_reports_permission_error_without_partial_mailbox(
         self,
