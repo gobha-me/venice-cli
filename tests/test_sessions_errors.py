@@ -3508,6 +3508,48 @@ class SessionsErrorTests(unittest.TestCase):
                 ((1, "", NO_CODE_SESSION), [], before),
             )
 
+    def test_latest_is_a_literal_missing_or_corrupt_id_except_for_send(self):
+        self._saved()
+        before = self._snapshot()
+        missing = (
+            (
+                ("show", "latest"),
+                (1, "", f"sessions: no session 'latest' in {self.store}\n"),
+            ),
+            (("rm", "latest"), (1, "", "sessions: no session named 'latest'\n")),
+            (("send", "latest", ""), (2, "", "sessions: empty steering message\n")),
+        )
+        for args, expected in missing:
+            with self.subTest(state="missing", args=args):
+                self.assertEqual(
+                    (self._run(*args), self._snapshot()), (expected, before)
+                )
+
+        # A corrupt file literally named latest does not override the send
+        # selector, but show and rm must still address that exact file.
+        path = self.store / "latest.json"
+        path.write_bytes(b"")
+        corrupt = self._snapshot()
+        for args, expected in (
+            (
+                ("show", "latest"),
+                (
+                    1,
+                    "",
+                    f"sessions: invalid session JSON in {path}: Expecting value: line 1 column 1 (char 0)\n",
+                ),
+            ),
+            (("send", "latest", ""), (2, "", "sessions: empty steering message\n")),
+        ):
+            with self.subTest(state="corrupt", args=args):
+                self.assertEqual(
+                    (self._run(*args), self._snapshot()), (expected, corrupt)
+                )
+        self.assertEqual(
+            (self._run("rm", "latest"), self._snapshot()),
+            ((0, "", "removed session 'latest'.\n"), before),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
