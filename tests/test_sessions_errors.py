@@ -1775,6 +1775,100 @@ class SessionsErrorTests(unittest.TestCase):
                     (expected, {}, 0o555),
                 )
 
+    def test_search_only_store_distinguishes_discovery_from_direct_lookup_and_rm(
+        self,
+    ):
+        saved = self._saved()
+        mailbox = self.store / saved.id / "mailbox"
+        mailbox.mkdir(parents=True)
+        (mailbox / "20260101T000000.000000-abcdef.msg").write_bytes(b"keep queued")
+        before = self._snapshot()
+        original_mode = stat.S_IMODE(self.store.stat().st_mode)
+        path = self.store / f"{saved.id}.json"
+        denied = PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(path))
+        shown = (
+            f"id:      {saved.id}\n"
+            "command: code\n"
+            f"created: {saved.created}\n"
+            f"updated: {saved.updated}\n"
+            "model:   fixture-model\n"
+            "messages: 1\n"
+            "  by role: user=1\n"
+            "pending steers: 1\n"
+        )
+
+        # Search permission allows direct access to known files, but neither
+        # directory enumeration nor deletion of its entries.
+        for args, expected in (
+            (("ls",), (0, "", EMPTY_STORE)),
+            (("ls", "--json"), (0, "[]\n", "")),
+            (("send", "latest", "hello"), (1, "", NO_CODE_SESSION)),
+            (("show", saved.id), (0, shown, "")),
+            (
+                ("rm", saved.id),
+                (1, "", f"sessions: cannot delete session {saved.id!r}: {denied}\n"),
+            ),
+        ):
+            with self.subTest(args=args):
+                self.store.chmod(0o100)
+                try:
+                    self.assertTrue(os.access(self.store, os.X_OK))
+                    self.assertFalse(os.access(self.store, os.R_OK))
+                    self.assertFalse(os.access(self.store, os.W_OK))
+                    with self.subTest(check="diagnostic"):
+                        self.assertEqual(self._run(*args), expected)
+                    with self.subTest(check="store mode"):
+                        self.assertEqual(stat.S_IMODE(self.store.stat().st_mode), 0o100)
+                finally:
+                    self.store.chmod(original_mode)
+                with self.subTest(check="store contents"):
+                    self.assertEqual(self._snapshot(), before)
+
+    def test_empty_steer_distinguishes_corrupt_session_from_repaired_session(self):
+        saved = self._saved()
+        path = self.store / f"{saved.id}.json"
+        original = path.read_bytes()
+        mailbox = self.store / saved.id / "mailbox"
+        mailbox.mkdir(parents=True)
+        (mailbox / "20260101T000000.000000-abcdef.msg").write_bytes(b"keep queued")
+        valid_snapshot = self._snapshot()
+        path.write_bytes(b"{")
+        corrupt_snapshot = self._snapshot()
+        corrupt_error = (
+            f"sessions: invalid session JSON in {path}: "
+            "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)\n"
+        )
+
+        # A corrupt target is unavailable, even when the requested message is
+        # empty. Repairing just the envelope should restore target resolution
+        # without consuming or appending to the existing mailbox.
+        for state, snapshot, named_error, latest_error in (
+            (
+                "corrupt",
+                corrupt_snapshot,
+                (1, "", corrupt_error),
+                (1, "", NO_CODE_SESSION),
+            ),
+            (
+                "repaired",
+                valid_snapshot,
+                (2, "", "sessions: empty steering message\n"),
+                (2, "", "sessions: empty steering message\n"),
+            ),
+        ):
+            if state == "repaired":
+                path.write_bytes(original)
+            for target, expected in ((saved.id, named_error), ("latest", latest_error)):
+                for message, stdin in (("", ""), ("-", " \t\n")):
+                    with self.subTest(state=state, target=target, message=message):
+                        self.assertEqual(
+                            self._run("send", target, message, stdin=stdin), expected
+                        )
+                    with self.subTest(
+                        state=state, target=target, message=message, check="store"
+                    ):
+                        self.assertEqual(self._snapshot(), snapshot)
+
 
 if __name__ == "__main__":
     unittest.main()
