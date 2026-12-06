@@ -3870,6 +3870,72 @@ class SessionsErrorTests(unittest.TestCase):
             ),
         )
 
+    def test_protected_count_requires_an_integer_and_a_leading_system_prefix(self):
+        saved = self._saved()
+        path = self.store / f"{saved.id}.json"
+        envelope = saved.to_envelope()
+        envelope["messages"] = [
+            {"role": "system", "content": "leading system turn"},
+            *saved.messages,
+            {"role": "system", "content": "later system turn"},
+        ]
+        invalid = (1, "", "sessions: protected_system_messages is invalid\n")
+
+        # The count describes the consecutive leading system messages, not
+        # all system turns, and must be an integer even when 1.0 equals 1.
+        for count in (1.0, "1", 2):
+            envelope["protected_system_messages"] = count
+            path.write_text(json.dumps(envelope), encoding="utf-8")
+            before = self._snapshot()
+            for args, expected in (
+                (("show", saved.id), invalid),
+                (("ls",), (0, "", EMPTY_STORE)),
+                (("ls", "--json"), (0, "[]\n", "")),
+                (("send", "latest", "hello"), (1, "", NO_CODE_SESSION)),
+            ):
+                with self.subTest(count=count, args=args):
+                    self.assertEqual(
+                        (self._run(*args), self._snapshot()), (expected, before)
+                    )
+
+        # Repair just the count. Both ends of the valid range are saved
+        # sessions, so an empty steer fails for its text, not its target.
+        for count in (0, 1):
+            envelope["protected_system_messages"] = count
+            path.write_text(json.dumps(envelope), encoding="utf-8")
+            before = self._snapshot()
+            for target in (saved.id, "latest"):
+                with self.subTest(count=count, target=target):
+                    self.assertEqual(
+                        (self._run("send", target, ""), self._snapshot()),
+                        ((2, "", "sessions: empty steering message\n"), before),
+                    )
+
+    def test_named_send_rejects_corrupt_protected_count_before_reading_stdin(self):
+        saved = self._saved()
+        path = self.store / f"{saved.id}.json"
+        envelope = saved.to_envelope()
+        envelope["messages"].insert(0, {"role": "system", "content": "fixture"})
+        envelope["protected_system_messages"] = 1.0
+        path.write_text(json.dumps(envelope), encoding="utf-8")
+        before = self._snapshot()
+
+        # Resolving a malformed envelope must fail before reading from a
+        # caller that might still be producing its steering message.
+        self.assertEqual(
+            (
+                self._run_with_unconsumed_stdin("send", saved.id, "-"),
+                self._snapshot(),
+            ),
+            (
+                (
+                    (1, "", "sessions: protected_system_messages is invalid\n"),
+                    "keep this input\nnext line\n",
+                ),
+                before,
+            ),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
