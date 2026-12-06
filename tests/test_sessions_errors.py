@@ -1807,6 +1807,39 @@ class SessionsErrorTests(unittest.TestCase):
                     (self._run(*args), self._snapshot()), ((1, "", diagnostic), before)
                 )
 
+    def test_case_mismatched_id_is_missing_not_the_saved_session(self):
+        # A case typo must not resolve to another conversation when the
+        # backing filesystem distinguishes the two names.
+        saved = sessions.new_session(
+            "code",
+            messages=[{"role": "user", "content": "retain this conversation"}],
+        )
+        saved.id = "20260101T000000-abcdef"
+        sessions.save(saved)
+        mailbox = self.store / saved.id / "mailbox"
+        mailbox.mkdir(parents=True)
+        (mailbox / "20260101T000001.000000-abcdef.msg").write_bytes(b"keep queued")
+        before = self._snapshot()
+
+        # The exact spelling still resolves; here only the empty message is
+        # invalid. The empty steer must leave the queued message unchanged.
+        self.assertEqual(
+            (self._run("send", saved.id, ""), self._snapshot()),
+            ((2, "", "sessions: empty steering message\n"), before),
+        )
+
+        missing = "20260101T000000-ABCDEF"
+        for args, diagnostic in (
+            (("show", missing), f"sessions: no session {missing!r} in {self.store}\n"),
+            (("send", missing, "hello"), f"sessions: no session named {missing!r}\n"),
+            (("send", missing, ""), f"sessions: no session named {missing!r}\n"),
+            (("rm", missing), f"sessions: no session named {missing!r}\n"),
+        ):
+            with self.subTest(args=args):
+                self.assertEqual(
+                    (self._run(*args), self._snapshot()), ((1, "", diagnostic), before)
+                )
+
     def test_missing_id_with_surrounding_whitespace_is_not_trimmed(self):
         saved = self._saved()
         mailbox = self.store / saved.id / "mailbox"
