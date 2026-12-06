@@ -3258,6 +3258,106 @@ class SessionsErrorTests(unittest.TestCase):
                     (*expected, before),
                 )
 
+    def _run_sessions_process(self, *args):
+        # Use the same isolated HOME/store/fake server as the in-process tests,
+        # but observe the exit status and both streams from a fresh interpreter.
+        env = dict(os.environ, PYTHONPATH=str(Path(cli.__file__).resolve().parents[1]))
+        result = subprocess.run(
+            [sys.executable, "-B", "-m", "venice", "sessions", *args],
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        return result.returncode, result.stdout, result.stderr
+
+    def test_cli_process_empty_store_and_missing_ids(self):
+        for args, expected in (
+            (("ls",), (0, "", EMPTY_STORE)),
+            (("ls", "--json"), (0, "[]\n", "")),
+            (
+                ("show", "absent"),
+                (1, "", f"sessions: no session 'absent' in {self.store}\n"),
+            ),
+            (("rm", "absent"), (1, "", "sessions: no session named 'absent'\n")),
+            (("send", "latest", "hello"), (1, "", NO_CODE_SESSION)),
+        ):
+            with self.subTest(args=args):
+                self.assertEqual(
+                    (self._run_sessions_process(*args), self._snapshot()),
+                    (expected, None),
+                )
+
+    def test_cli_process_corrupt_session_reports_error_without_traceback(self):
+        self.store.mkdir()
+        path = self.store / "broken.json"
+        path.write_bytes(b"\xff")
+        before = self._snapshot()
+        diagnostic = (
+            f"sessions: invalid session JSON in {path}: "
+            "'utf-8' codec can't decode byte 0xff in position 0: invalid start byte\n"
+        )
+        for args, expected in (
+            (("show", "broken"), (1, "", diagnostic)),
+            (("ls", "--json"), (0, "[]\n", "")),
+            (("send", "latest", "please continue"), (1, "", NO_CODE_SESSION)),
+            (("send", "broken", "please continue"), (1, "", diagnostic)),
+        ):
+            with self.subTest(args=args):
+                self.assertEqual(
+                    (self._run_sessions_process(*args), self._snapshot()),
+                    (expected, before),
+                )
+
+    def test_cli_process_rm_corrupt_session_then_reports_missing_id(self):
+        self._saved()
+        remaining = self._snapshot()
+        (self.store / "broken.json").write_bytes(b'{"messages":')
+        for expected in (
+            (0, "", "removed session 'broken'.\n"),
+            (1, "", "sessions: no session named 'broken'\n"),
+        ):
+            with self.subTest(expected=expected):
+                self.assertEqual(
+                    (self._run_sessions_process("rm", "broken"), self._snapshot()),
+                    (expected, remaining),
+                )
+
+    def test_cli_process_read_only_rm_preserves_session_and_can_retry(self):
+        saved = self._saved()
+        other = self._saved(command="chat")
+        before = self._snapshot()
+        original_mode = stat.S_IMODE(self.store.stat().st_mode)
+        self.store.chmod(0o555)
+        self.addCleanup(self.store.chmod, original_mode)
+        self.assertFalse(os.access(self.store, os.W_OK), "fixture must deny writes")
+        path = self.store / f"{saved.id}.json"
+        denied = PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(path))
+        with self.subTest(phase="read-only"):
+            self.assertEqual(
+                (self._run_sessions_process("rm", saved.id), self._snapshot()),
+                (
+                    (
+                        1,
+                        "",
+                        f"sessions: cannot delete session '{saved.id}': {denied}\n",
+                    ),
+                    before,
+                ),
+            )
+
+        self.store.chmod(original_mode)
+        with self.subTest(phase="writable again"):
+            self.assertEqual(
+                (self._run_sessions_process("rm", saved.id), self._snapshot()),
+                (
+                    (0, "", f"removed session '{saved.id}'.\n"),
+                    {f"{other.id}.json": before[f"{other.id}.json"]},
+                ),
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
