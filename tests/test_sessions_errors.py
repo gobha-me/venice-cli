@@ -3443,6 +3443,71 @@ class SessionsErrorTests(unittest.TestCase):
                         (expected, 0o555, before),
                     )
 
+    def test_switching_session_store_does_not_resolve_or_modify_previous_store(self):
+        saved = self._saved()
+        mailbox = self.store / saved.id / "mailbox"
+        mailbox.mkdir(parents=True)
+        (mailbox / "20260101T000000.000000-abcdef.msg").write_bytes(b"keep queued")
+        before = self._snapshot()
+        empty_store = self.root / "empty-store"
+        empty_store.mkdir()
+
+        # An in-process caller can change the override between invocations.
+        # Prime discovery in the populated store, then verify that every
+        # failure is evaluated against the currently selected empty store.
+        with self.subTest(phase="initial"):
+            self.assertEqual(
+                (self._run("send", "latest", ""), self._snapshot()),
+                ((2, "", "sessions: empty steering message\n"), before),
+            )
+        with mock.patch.dict(os.environ, {"VENICE_SESSIONS_DIR": str(empty_store)}):
+            for args, expected in (
+                (("ls",), (0, "", EMPTY_STORE)),
+                (("ls", "--json"), (0, "[]\n", "")),
+                (
+                    ("show", saved.id),
+                    (1, "", f"sessions: no session {saved.id!r} in {empty_store}\n"),
+                ),
+                (
+                    ("send", saved.id, "hello"),
+                    (1, "", f"sessions: no session named {saved.id!r}\n"),
+                ),
+                (("send", "latest", "hello"), (1, "", NO_CODE_SESSION)),
+                (
+                    ("rm", saved.id),
+                    (1, "", f"sessions: no session named {saved.id!r}\n"),
+                ),
+            ):
+                with self.subTest(args=args):
+                    self.assertEqual(
+                        (
+                            self._run(*args),
+                            list(empty_store.iterdir()),
+                            self._snapshot(),
+                        ),
+                        (expected, [], before),
+                    )
+
+        # Restoring the override must restore the original target, with its
+        # queued message still present, but reject an empty steering request.
+        with self.subTest(phase="restored"):
+            self.assertEqual(
+                (self._run("send", "latest", "-", stdin=" \n"), self._snapshot()),
+                ((2, "", "sessions: empty steering message\n"), before),
+            )
+        with (
+            self.subTest(phase="empty again"),
+            mock.patch.dict(os.environ, {"VENICE_SESSIONS_DIR": str(empty_store)}),
+        ):
+            self.assertEqual(
+                (
+                    self._run("send", "latest", ""),
+                    list(empty_store.iterdir()),
+                    self._snapshot(),
+                ),
+                ((1, "", NO_CODE_SESSION), [], before),
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
