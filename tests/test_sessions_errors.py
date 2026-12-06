@@ -3550,6 +3550,93 @@ class SessionsErrorTests(unittest.TestCase):
             ((0, "", "removed session 'latest'.\n"), before),
         )
 
+    def test_editor_backups_do_not_resolve_as_saved_sessions(self):
+        saved = self._saved()
+        path = self.store / f"{saved.id}.json"
+        # Editors commonly retain these copies when users repair a bad save.
+        # Neither backup has the canonical filename, despite valid JSON bytes.
+        backup = path.with_suffix(".json.bak")
+        path.rename(backup)
+        path.with_suffix(".json~").write_bytes(backup.read_bytes())
+        before = self._snapshot()
+
+        for args, expected in (
+            (("ls",), (0, "", EMPTY_STORE)),
+            (("ls", "--json"), (0, "[]\n", "")),
+            (
+                ("show", saved.id),
+                (1, "", f"sessions: no session {saved.id!r} in {self.store}\n"),
+            ),
+            (
+                ("send", saved.id, "hello"),
+                (1, "", f"sessions: no session named {saved.id!r}\n"),
+            ),
+            (("send", "latest", ""), (1, "", NO_CODE_SESSION)),
+            (("rm", saved.id), (1, "", f"sessions: no session named {saved.id!r}\n")),
+        ):
+            with self.subTest(args=args):
+                self.assertEqual(
+                    (self._run(*args), self._snapshot()), (expected, before)
+                )
+
+    def test_read_only_interrupted_save_remains_corrupt_until_removed(self):
+        self.store.mkdir()
+        path = self.store / "interrupted.json"
+        # A crash midway through writing a string leaves an unterminated
+        # document. CRLF line endings are normalized when reporting errors,
+        # but neither inspection nor discovery may rewrite the original bytes.
+        path.write_bytes(
+            b'{\r\n  "command": "code",\r\n  "messages": [{"role": "user", "content": "unfinished'
+        )
+        before = self._snapshot()
+        original_mode = stat.S_IMODE(self.store.stat().st_mode)
+        denied = PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(path))
+        diagnostic = (
+            f"sessions: invalid session JSON in {path}: "
+            "Unterminated string starting at: line 3 column 44 (char 66)\n"
+        )
+        self.store.chmod(0o555)
+        try:
+            self.assertFalse(os.access(self.store, os.W_OK))
+            for args, expected in (
+                (("show", "interrupted"), (1, "", diagnostic)),
+                (("ls", "--json"), (0, "[]\n", "")),
+                (("send", "latest", "hello"), (1, "", NO_CODE_SESSION)),
+                (
+                    ("rm", "interrupted"),
+                    (
+                        1,
+                        "",
+                        f"sessions: cannot delete session 'interrupted': {denied}\n",
+                    ),
+                ),
+            ):
+                with self.subTest(args=args):
+                    self.assertEqual(
+                        (
+                            self._run(*args),
+                            self._snapshot(),
+                            stat.S_IMODE(self.store.stat().st_mode),
+                        ),
+                        (expected, before, 0o555),
+                    )
+        finally:
+            self.store.chmod(original_mode)
+
+        for args, expected in (
+            (("rm", "interrupted"), (0, "", "removed session 'interrupted'.\n")),
+            (
+                ("show", "interrupted"),
+                (1, "", f"sessions: no session 'interrupted' in {self.store}\n"),
+            ),
+            (
+                ("send", "interrupted", "hello"),
+                (1, "", "sessions: no session named 'interrupted'\n"),
+            ),
+        ):
+            with self.subTest(args=args):
+                self.assertEqual((self._run(*args), self._snapshot()), (expected, {}))
+
 
 if __name__ == "__main__":
     unittest.main()
