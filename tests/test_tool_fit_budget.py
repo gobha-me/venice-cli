@@ -207,6 +207,43 @@ class TestToolFitBudget(unittest.TestCase):
         self.assertEqual(self.client.post_json.call_args.args[1]["model"], "selected-model")
         self.assertEqual(json.loads(output)["cost_upper_bound_usd"], 0.3024)
 
+    def test_provider_reporting_a_different_priced_model_cannot_certify_run_cap(self):
+        self.client.get_json.return_value["data"].append({
+            "id": "higher-cost-model",
+            "model_spec": {
+                "availableContextTokens": 32_768,
+                "capabilities": {"supportsFunctionCalling": True},
+                "pricing": {"input": {"usd": 8}, "output": {"usd": 40}},
+            },
+        })
+        response = self.client.post_json.return_value
+        response["usage"] = {"prompt_tokens": 32_768, "completion_tokens": 4096}
+
+        # The requested model is exactly within the cap, but if the provider
+        # identifies the answer as coming from the higher-cost model, the same
+        # usage costs $0.425984. A successful result must not attribute it to
+        # the cheaper model and certify the run as being within budget.
+        for returned_model in ("test-model", "higher-cost-model"):
+            with self.subTest(returned_model=returned_model):
+                self.client.post_json.reset_mock()
+                response["model"] = returned_model
+                status, output, error = self.invoke(
+                    "--model", "test-model", "--max-spend", "0.212992",
+                    "--max-tokens", "4096",
+                )
+
+                self.client.post_json.assert_called_once()
+                self.assertEqual(self.client.post_json.call_args.args[1]["model"], "test-model")
+                if returned_model == "test-model":
+                    self.assertEqual(status, 0, error)
+                    report = json.loads(output)
+                    self.assertEqual(report["model"], returned_model)
+                    self.assertAlmostEqual(report["usage"]["billed_total"], 0.212992)
+                else:
+                    self.assertNotEqual(status, 0, "the reported model exceeds the reserved spend")
+                    self.assertEqual(output, "")
+                    self.assertRegex(error.lower(), r"model|spend")
+
     def test_decimal_cap_below_bound_is_not_rounded_up(self):
         # This cap and the $0.212992 quote collapse to the same float.
         cap = "0.212991999999999999999"

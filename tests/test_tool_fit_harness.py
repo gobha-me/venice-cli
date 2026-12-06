@@ -76,6 +76,7 @@ class TestToolFitHarness(unittest.TestCase):
         self.issues = []
         self.commands = []
         self.failure = None
+        self.cost_upper_bound = 0.20
         self.usage = {"prompt_tokens": 200, "completion_tokens": 50}
 
     def run_command(self, command, *, input=None, **kwargs):
@@ -97,7 +98,7 @@ class TestToolFitHarness(unittest.TestCase):
                 "tool_notes_by_command": {
                     "venice chat --tools": "Citations are off. Enable `--web-citations` to request source URLs.",
                 },
-                "cost_upper_bound_usd": 0.20,
+                "cost_upper_bound_usd": self.cost_upper_bound,
                 "effective_max_spend_usd": 0.22,
                 "usage": self.usage,
             })
@@ -1025,6 +1026,30 @@ class TestToolFitHarness(unittest.TestCase):
                 self.assertEqual(list(self.output.iterdir()), [first])
                 self.assertEqual({file: file.read_bytes() for file in first.rglob("*") if file.is_file()},
                                  original)
+
+    def test_reported_spend_above_effective_cap_cannot_publish_success(self):
+        # The requested cap is $0.25, but a tighter effective cap is $0.22.
+        # A priced completion may consume exactly that cap, not a cent more.
+        # Even with a valid assessment and catalog bound, over-cap reported
+        # usage must not be published as a successful report or draft set.
+        self.cost_upper_bound = 0.22
+        self.usage = {"prompt_tokens": 200, "completion_tokens": 50,
+                      "total": 0.22, "billed_total": 0.22, "unpriced": False}
+        first, report = self.read_report()
+        self.assertEqual(report["usage"]["billed_total"], 0.22)
+        original = {file: file.read_bytes() for file in first.rglob("*") if file.is_file()}
+
+        self.commands.clear()
+        self.usage.update(total=0.23, billed_total=0.23)
+        status, out, err = self.run_harness()
+
+        self.assertEqual([Path(command[0]).name for command, _ in self.commands], ["gh", "venice"])
+        self.assertNotEqual(status, 0, "measured spend exceeds the effective cap")
+        self.assertEqual(out, "")
+        self.assertIn("spend", err.lower())
+        self.assertEqual(list(self.output.iterdir()), [first])
+        self.assertEqual({file: file.read_bytes() for file in first.rglob("*") if file.is_file()},
+                         original)
 
     def test_failed_draft_write_preserves_previously_published_report(self):
         path, _ = self.read_report()
