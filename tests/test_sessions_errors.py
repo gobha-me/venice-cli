@@ -4064,6 +4064,48 @@ class SessionsErrorTests(unittest.TestCase):
                     ((2, "", "sessions: empty steering message\n"), repaired),
                 )
 
+    def test_truncated_utf8_session_reports_error_and_can_be_removed(self):
+        self.store.mkdir()
+        path = self.store / "interrupted.json"
+        # An interrupted write can end partway through a multibyte character
+        # after a valid envelope prefix, rather than at an invalid start byte.
+        prefix = b'{"command":"code","messages":[{"role":"user","content":"'
+        path.write_bytes(prefix + b"\xe2\x82")
+        offset = len(prefix)
+        invalid = (
+            1,
+            "",
+            (
+                f"sessions: invalid session JSON in {path}: "
+                f"'utf-8' codec can't decode bytes in position {offset}-{offset + 1}: "
+                "unexpected end of data\n"
+            ),
+        )
+
+        for args, expected in (
+            (("show", "interrupted"), invalid),
+            (("ls",), (0, "", EMPTY_STORE)),
+            (("ls", "--json"), (0, "[]\n", "")),
+            (("send", "latest", "hello"), (1, "", NO_CODE_SESSION)),
+            (("send", "interrupted", "hello"), invalid),
+        ):
+            before = self._snapshot()
+            with self.subTest(args=args, check="diagnostic"):
+                self.assertEqual(self._run(*args), expected)
+            with self.subTest(args=args, check="store"):
+                self.assertEqual(self._snapshot(), before)
+
+        # Deletion is independent of decoding; even this unreadable envelope
+        # must be removable and subsequently reported as missing.
+        self.assertEqual(
+            (self._run("rm", "interrupted"), self._snapshot()),
+            ((0, "", "removed session 'interrupted'.\n"), {}),
+        )
+        self.assertEqual(
+            (self._run("rm", "interrupted"), self._snapshot()),
+            ((1, "", "sessions: no session named 'interrupted'\n"), {}),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
