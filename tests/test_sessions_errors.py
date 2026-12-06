@@ -181,6 +181,31 @@ class SessionsErrorTests(unittest.TestCase):
                 self.assertEqual(self._run(*args), (1, "", message))
                 self.assertEqual(self._snapshot(), before)
 
+    def test_missing_session_with_regular_file_at_sidecar_path(self):
+        self.store.mkdir()
+        # A regular file sharing the id is not a session or an orphan mailbox.
+        # In particular, rm must not treat any existing sidecar path as removable.
+        (self.store / "absent").write_bytes(b"keep unrelated regular file")
+        before = self._snapshot()
+        for args, expected in (
+            (
+                ("show", "absent"),
+                (1, "", f"sessions: no session 'absent' in {self.store}\n"),
+            ),
+            (
+                ("send", "absent", "hello"),
+                (1, "", "sessions: no session named 'absent'\n"),
+            ),
+            (("rm", "absent"), (1, "", "sessions: no session named 'absent'\n")),
+            (("ls",), (0, "", EMPTY_STORE)),
+            (("ls", "--json"), (0, "[]\n", "")),
+            (("send", "latest", "hello"), (1, "", NO_CODE_SESSION)),
+        ):
+            with self.subTest(args=args):
+                self.assertEqual(
+                    (self._run(*args), self._snapshot()), (expected, before)
+                )
+
     def test_empty_plain_listing_has_only_the_guidance_message(self):
         self.assertEqual(self._run("ls"), (0, "", EMPTY_STORE))
         self.assertFalse(self.store.exists())
@@ -463,6 +488,48 @@ class SessionsErrorTests(unittest.TestCase):
             )
             self.assertEqual(self._snapshot(), before)
             self.assertFalse(sidecar.exists())
+        finally:
+            self.store.chmod(original_mode)
+
+    def test_empty_steer_to_read_only_store_without_mailbox(self):
+        saved = self._saved()
+        original_mode = stat.S_IMODE(self.store.stat().st_mode)
+        self.store.chmod(0o555)
+        try:
+            self.assertFalse(os.access(self.store, os.W_OK), "fixture must deny writes")
+            before = self._snapshot()
+            # An empty message must be rejected before the first mailbox write
+            # is attempted, even when the write itself would fail.
+            for target in (saved.id, "latest"):
+                for message, stdin in (("", ""), ("-", " \t\n")):
+                    with self.subTest(target=target, message=message):
+                        self.assertEqual(
+                            (
+                                self._run("send", target, message, stdin=stdin),
+                                self._snapshot(),
+                                stat.S_IMODE(self.store.stat().st_mode),
+                            ),
+                            (
+                                (2, "", "sessions: empty steering message\n"),
+                                before,
+                                0o555,
+                            ),
+                        )
+            denied = PermissionError(
+                errno.EACCES, os.strerror(errno.EACCES), str(self.store / saved.id)
+            )
+            self.assertEqual(
+                (
+                    self._run("send", saved.id, "nonempty"),
+                    self._snapshot(),
+                    stat.S_IMODE(self.store.stat().st_mode),
+                ),
+                (
+                    (1, "", f"sessions: could not queue message: {denied}\n"),
+                    before,
+                    0o555,
+                ),
+            )
         finally:
             self.store.chmod(original_mode)
 
