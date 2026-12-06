@@ -2229,6 +2229,69 @@ class SessionsErrorTests(unittest.TestCase):
                     (self._run("remove", "broken"), self._snapshot()), (expected, {})
                 )
 
+    def test_trailing_comma_after_unicode_message_rejects_corrupt_session(self):
+        self.store.mkdir()
+        path = self.store / "broken.json"
+        # A trailing comma is invalid even when every preceding message is
+        # complete. Non-ASCII text makes the decoder's character position
+        # distinct from the byte offset in the saved UTF-8 document.
+        payload = (
+            '{"command":"code","messages":[\n  {"role":"user","content":"café"},\n]}\n'
+        )
+        path.write_text(payload, encoding="utf-8")
+        mailbox = self.store / "broken" / "mailbox"
+        mailbox.mkdir(parents=True)
+        mailbox.parent.chmod(0o700)
+        mailbox.chmod(0o700)
+        (mailbox / "20260101T000000.000000-abcdef.msg").write_bytes(b"retain queued")
+        before = self._snapshot()
+        diagnostic = (
+            f"sessions: invalid session JSON in {path}: "
+            f"Expecting value: line 3 column 1 (char {payload.index(']')})\n"
+        )
+        for args, expected in (
+            (("show", "broken"), (1, "", diagnostic)),
+            (("ls",), (0, "", EMPTY_STORE)),
+            (("ls", "--json"), (0, "[]\n", "")),
+            (("send", "latest", "hello"), (1, "", NO_CODE_SESSION)),
+            (("send", "broken", "hello"), (1, "", diagnostic)),
+        ):
+            with self.subTest(args=args, check="diagnostic"):
+                self.assertEqual(self._run(*args), expected)
+            with self.subTest(args=args, check="store"):
+                self.assertEqual(self._snapshot(), before)
+
+    def test_missing_required_arguments_do_not_modify_populated_store(self):
+        saved = self._saved()
+        before = self._snapshot()
+        # Omitting a positional argument is a parser error, unlike passing
+        # an empty string. In particular, stdin cannot supply an omitted
+        # message: the caller must explicitly pass "-" to read stdin.
+        for args, missing in (
+            (("show",), "id"),
+            (("rm",), "id"),
+            (("send",), "target, message"),
+            (("send", saved.id), "message"),
+            (("send", "latest"), "message"),
+        ):
+            out, err = io.StringIO(), io.StringIO()
+            with self.subTest(args=args):
+                with (
+                    contextlib.redirect_stdout(out),
+                    contextlib.redirect_stderr(err),
+                    mock.patch.object(sys, "stdin", io.StringIO("not requested\n")),
+                    self.assertRaises(SystemExit) as raised,
+                ):
+                    cli.main(["sessions", *args])
+                self.assertEqual(raised.exception.code, 2)
+                self.assertEqual(out.getvalue(), "")
+                self.assertEqual(
+                    err.getvalue().splitlines()[-1],
+                    f"venice sessions {args[0]}: error: "
+                    f"the following arguments are required: {missing}",
+                )
+                self.assertEqual(self._snapshot(), before)
+
 
 if __name__ == "__main__":
     unittest.main()
