@@ -620,6 +620,108 @@ class TestToolFitChat(unittest.TestCase):
                         self.assertNotIn(name, inventory["venice code"])
                     self.assertEqual(len(schemas), len(payload["tools"]))
 
+    def test_mcp_names_that_collide_after_sanitization_keep_distinct_schemas(self):
+        # Both discovery results become "design_docs__find" before the MCP
+        # bridge resolves the collision. The assessment needs both real
+        # capabilities, not two identical names or an overwritten schema.
+        self.config["mcpServers"] = {
+            "design.docs": {"url": "https://design.example.test/mcp"},
+            "design_docs": {"url": "https://archive.example.test/mcp"},
+        }
+        descriptions = ("Find the current design document", "Find an archived design document")
+        schemas = (
+            self.mcp_schema,
+            {
+                "type": "object",
+                "properties": {"archive": {"type": "object", "properties": {
+                    "year": {"type": "integer"}, "collection": {"type": "string"},
+                }, "required": ["year", "collection"]}},
+                "required": ["archive"],
+            },
+        )
+        sessions, contexts = [], []
+        for description, schema in zip(descriptions, schemas):
+            session = mock.Mock()
+            session.initialize = mock.AsyncMock()
+            session.list_tools = mock.AsyncMock(return_value=SimpleNamespace(
+                tools=[SimpleNamespace(name="find", description=description, input_schema=schema)],
+                next_cursor=None,
+            ))
+            session.call_tool = mock.AsyncMock()
+            context = mock.MagicMock()
+            context.__aenter__.return_value = session
+            sessions.append(session)
+            contexts.append(context)
+        self.attach.side_effect = attach_mcp
+        sdk = SimpleNamespace(ClientSession=mock.Mock(side_effect=contexts))
+
+        with mock.patch.dict("sys.modules", {"mcp": sdk}), mock.patch.object(
+            chat._mcp_client._Bridge, "_open_transport", return_value=(None, None),
+        ):
+            rc, out, err = self.run_probe("--mcp", "design.docs", "--mcp", "design_docs")
+
+        self.assertEqual(rc, 0, err)
+        self.client.post_json.assert_called_once()
+        payload = self.client.post_json.call_args.args[1]
+        self.assertEqual(payload["tool_choice"], "none")
+        functions = [row["function"] for row in payload["tools"]]
+        self.assertEqual(len({function["name"] for function in functions}), len(functions))
+        inventory = json.loads(out)["tools_by_command"]
+        names = []
+        for description, schema in zip(descriptions, schemas):
+            function, = [function for function in functions if function["description"] == description]
+            names.append(function["name"])
+            self.assertEqual(function["parameters"], schema)
+            self.assertIn(function["name"], inventory["venice chat --tools"])
+            self.assertNotIn(function["name"], inventory["venice code"])
+        self.assertEqual(len(set(names)), 2)
+        for session, context in zip(sessions, contexts):
+            session.list_tools.assert_awaited_once()
+            session.call_tool.assert_not_called()
+            context.__aexit__.assert_awaited_once()
+
+    def test_repeated_mcp_selection_does_not_create_duplicate_capabilities(self):
+        # A repeated flag must not make the same server look like a second
+        # independent source of tools or open a redundant MCP connection.
+        sessions, contexts = [], []
+        for _ in range(2):
+            session = mock.Mock()
+            session.initialize = mock.AsyncMock()
+            session.list_tools = mock.AsyncMock(return_value=SimpleNamespace(
+                tools=[SimpleNamespace(name="find", description="Find a document",
+                                       input_schema=self.mcp_schema)],
+                next_cursor=None,
+            ))
+            session.call_tool = mock.AsyncMock()
+            context = mock.MagicMock()
+            context.__aenter__.return_value = session
+            sessions.append(session)
+            contexts.append(context)
+        self.attach.side_effect = attach_mcp
+        sdk = SimpleNamespace(ClientSession=mock.Mock(side_effect=contexts))
+
+        with mock.patch.dict("sys.modules", {"mcp": sdk}), mock.patch.object(
+            chat._mcp_client._Bridge, "_open_transport", return_value=(None, None),
+        ):
+            rc, out, err = self.run_probe("--mcp", "docs", "--mcp", "docs")
+
+        self.assertEqual(rc, 0, err)
+        self.client.post_json.assert_called_once()
+        payload = self.client.post_json.call_args.args[1]
+        self.assertEqual(payload["tool_choice"], "none")
+        for session in sessions:
+            session.call_tool.assert_not_called()
+        functions = [row["function"] for row in payload["tools"]]
+        discovered = [function for function in functions if function["name"].startswith("docs__")]
+        self.assertEqual([function["name"] for function in discovered], ["docs__find"])
+        self.assertEqual(discovered[0]["parameters"], self.mcp_schema)
+        inventory = json.loads(out)["tools_by_command"]["venice chat --tools"]
+        self.assertEqual([name for name in inventory if name.startswith("docs__")], ["docs__find"])
+        sdk.ClientSession.assert_called_once()
+        sessions[0].list_tools.assert_awaited_once()
+        sessions[1].list_tools.assert_not_called()
+        contexts[0].__aexit__.assert_awaited_once()
+
     def test_tool_call_returned_by_provider_is_never_dispatched(self):
         self.client.post_json.return_value["choices"][0]["message"]["tool_calls"] = [{
             "id": "call-1",
