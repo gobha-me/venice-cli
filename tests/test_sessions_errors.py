@@ -2596,6 +2596,81 @@ class SessionsErrorTests(unittest.TestCase):
                         ),
                     )
 
+    def test_renamed_session_rejects_stale_id_even_if_envelope_retains_it(self):
+        saved = self._saved()
+        old_path = self.store / f"{saved.id}.json"
+        renamed_id = "renamed-session"
+        new_path = self.store / f"{renamed_id}.json"
+        # A restored backup can retain its original embedded id. The saved
+        # filename, not that stale metadata, determines its store identity.
+        old_path.rename(new_path)
+        mailbox = self.store / renamed_id / "mailbox"
+        mailbox.mkdir(parents=True, mode=0o700)
+        mailbox.parent.chmod(0o700)
+        queued = mailbox / "20260101T000000.000000-abcdef.msg"
+        queued.write_bytes(b"keep queued")
+        queued.chmod(0o600)
+        before = self._snapshot()
+
+        for args, expected in (
+            (
+                ("show", saved.id),
+                (1, "", f"sessions: no session '{saved.id}' in {self.store}\n"),
+            ),
+            (
+                ("send", saved.id, "do not queue"),
+                (1, "", f"sessions: no session named '{saved.id}'\n"),
+            ),
+            (
+                ("rm", saved.id),
+                (1, "", f"sessions: no session named '{saved.id}'\n"),
+            ),
+            (("send", "latest", ""), (2, "", "sessions: empty steering message\n")),
+        ):
+            with self.subTest(args=args):
+                self.assertEqual(
+                    (self._run(*args), self._snapshot()), (expected, before)
+                )
+
+        code, out, err = self._run("ls", "--json")
+        self.assertEqual(
+            (code, json.loads(out), err, self._snapshot()),
+            (
+                0,
+                [
+                    {
+                        "id": renamed_id,
+                        "command": "code",
+                        "updated": saved.updated,
+                        "messages": 1,
+                        "model": "fixture-model",
+                        "pending": 1,
+                    }
+                ],
+                "",
+                before,
+            ),
+        )
+        result = self._run("send", "latest", "retry")
+        after = self._snapshot()
+        additions = [
+            (Path(name).parent, Path(name).suffix, entry)
+            for name, entry in after.items()
+            if name not in before
+        ]
+        self.assertEqual(
+            (result, {name: after.get(name) for name in before}, additions),
+            (
+                (
+                    0,
+                    "",
+                    f"queued steering message for session {renamed_id} (2 pending)\n",
+                ),
+                before,
+                [(mailbox.relative_to(self.store), ".msg", (0o600, b"retry"))],
+            ),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
