@@ -4026,6 +4026,44 @@ class SessionsErrorTests(unittest.TestCase):
                     ((1, "", "sessions: no session named 'scalar'\n"), {}),
                 )
 
+    def test_zero_padded_session_is_corrupt_until_repaired(self):
+        saved = self._saved()
+        path = self.store / f"{saved.id}.json"
+        # A complete envelope followed by zero-filled bytes (for example,
+        # after a damaged disk write) is not a valid JSON document. Do not
+        # silently strip the padding or treat the file as a steerable session.
+        envelope = path.read_bytes()
+        path.write_bytes(envelope + b"\n\x00\x00")
+        before = self._snapshot()
+        prefix = envelope.decode("utf-8") + "\n"
+        line = prefix.count("\n") + 1
+        diagnostic = (
+            f"sessions: invalid session JSON in {path}: Extra data: "
+            f"line {line} column 1 (char {len(prefix)})\n"
+        )
+        for args, expected in (
+            (("show", saved.id), (1, "", diagnostic)),
+            (("ls",), (0, "", EMPTY_STORE)),
+            (("ls", "--json"), (0, "[]\n", "")),
+            (("send", "latest", ""), (1, "", NO_CODE_SESSION)),
+            (("send", saved.id, ""), (1, "", diagnostic)),
+        ):
+            with self.subTest(args=args):
+                self.assertEqual(
+                    (self._run(*args), self._snapshot()), (expected, before)
+                )
+
+        # Once the exact bytes are repaired, the target is valid again, but
+        # empty input remains an error and cannot create a mailbox.
+        path.write_bytes(envelope)
+        repaired = self._snapshot()
+        for target in (saved.id, "latest"):
+            with self.subTest(target=target, phase="repaired"):
+                self.assertEqual(
+                    (self._run("send", target, ""), self._snapshot()),
+                    ((2, "", "sessions: empty steering message\n"), repaired),
+                )
+
 
 if __name__ == "__main__":
     unittest.main()
