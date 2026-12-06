@@ -1150,6 +1150,44 @@ class SessionsErrorTests(unittest.TestCase):
             ((1, "", f"sessions: could not queue message: {denied}\n"), before),
         )
 
+    def test_explicit_empty_steer_does_not_fall_back_to_nonempty_stdin(self):
+        saved = self._saved()
+        mailbox = self.store / saved.id / "mailbox"
+        mailbox.mkdir(parents=True)
+        (mailbox / "20260101T000000.000000-abcdef.msg").write_bytes(b"keep queued")
+        before = self._snapshot()
+
+        # Only the literal dash opts in to reading stdin. Even available input
+        # must not turn an explicitly empty argument into a queued message.
+        for target in (saved.id, "latest"):
+            for message in ("", " \t\n"):
+                with self.subTest(target=target, message=message):
+                    self.assertEqual(
+                        (
+                            self._run("send", target, message, stdin="not requested\n"),
+                            self._snapshot(),
+                        ),
+                        ((2, "", "sessions: empty steering message\n"), before),
+                    )
+
+    def test_missing_id_with_saved_prefix_does_not_select_the_saved_session(self):
+        saved = self._saved()
+        mailbox = self.store / saved.id / "mailbox"
+        mailbox.mkdir(parents=True)
+        (mailbox / "20260101T000000.000000-abcdef.msg").write_bytes(b"keep queued")
+        before = self._snapshot()
+        # A unique partial id is still not a saved session's exact id.
+        missing = saved.id[:-1]
+        for args, diagnostic in (
+            (("show", missing), f"sessions: no session {missing!r} in {self.store}\n"),
+            (("send", missing, "hello"), f"sessions: no session named {missing!r}\n"),
+            (("rm", missing), f"sessions: no session named {missing!r}\n"),
+        ):
+            with self.subTest(args=args):
+                self.assertEqual(
+                    (self._run(*args), self._snapshot()), ((1, "", diagnostic), before)
+                )
+
 
 if __name__ == "__main__":
     unittest.main()
