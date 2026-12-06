@@ -402,6 +402,44 @@ class TestToolFitChat(unittest.TestCase):
         self.assertIn("read_file", available_root["venice code"])
         self.assertIn("venice_video", available_root["venice code"])
 
+    def test_coding_root_environment_fallback_and_config_precedence(self):
+        with tempfile.TemporaryDirectory() as workspace:
+            valid_root = Path(workspace) / "project"
+            valid_root.mkdir()
+            invalid_root = Path(workspace) / "not-a-directory"
+            invalid_root.write_text("A regular file", encoding="utf-8")
+            for env_root, configured_root, coding_available in (
+                (valid_root, None, True),
+                (invalid_root, None, False),
+                (invalid_root, valid_root, True),
+                (valid_root, invalid_root, False),
+            ):
+                with self.subTest(env_root=env_root, configured_root=configured_root):
+                    self.config["defaults"]["code"] = (
+                        {"root": str(configured_root)} if configured_root else {}
+                    )
+                    self.client.post_json.reset_mock()
+                    with mock.patch.dict("os.environ", {
+                        chat.config.ENV_CODE_ROOT: str(env_root),
+                    }):
+                        rc, out, err = self.run_probe("--no-mcp")
+
+                    self.assertEqual(rc, 0, err)
+                    self.client.post_json.assert_called_once()
+                    reply = json.loads(out)
+                    inventory = reply["tools_by_command"]
+                    self.assertIn("venice_image", inventory["venice chat --tools"])
+                    if coding_available:
+                        self.assertIn("read_file", inventory["venice code"])
+                    else:
+                        self.assertEqual(inventory["venice code"], [])
+                        self.assertIn(str(invalid_root), err)
+                    payload = self.client.post_json.call_args.args[1]
+                    self.assertCountEqual(
+                        [row["function"]["name"] for row in payload["tools"]],
+                        set(inventory["venice chat --tools"]) | set(inventory["venice code"]),
+                    )
+
     def test_planner_schemas_and_archive_follow_each_commands_settings(self):
         planner_tools = {"venice_scout", "venice_spawn", "venice_merge", "memory_search", "task_list"}
         archive = "venice_context_archive"
@@ -949,6 +987,26 @@ class TestToolFitChat(unittest.TestCase):
                 self.assertEqual(reply["final"], ASSESSMENT)
                 self.assertEqual(reply["cost_upper_bound_usd"], 0.008448)
                 self.assertIsNone(reply["usage"])
+
+    def test_single_assessment_reports_one_completed_turn_without_tool_usage(self):
+        rc, out, err = self.run_probe("--mcp", "docs")
+
+        self.assertEqual(rc, 0, err)
+        self.client.post_json.assert_called_once()
+        self.mcp_invoke.assert_not_called()
+        reply = json.loads(out)
+        self.assertEqual(reply["final"], ASSESSMENT)
+        usage = reply["usage"]
+        self.assertAlmostEqual(usage["billed_total"], 0.000087)
+        self.assertEqual(usage["api_calls_total"], 1)
+        call, = usage["api_calls"]
+        self.assertEqual(call["prompt_tokens"], 41)
+        self.assertEqual(call["completion_tokens"], 23)
+        self.assertEqual(usage["tools"], {})
+        self.assertEqual(usage["buckets"], {})
+        # The public ledger counts finished user turns separately from API
+        # calls. A completed one-shot assessment is one turn, not zero.
+        self.assertEqual(usage["turns"], 1)
 
     def test_rejects_model_without_function_calling_without_spending(self):
         self.capabilities["supportsFunctionCalling"] = False
