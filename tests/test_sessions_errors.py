@@ -1794,6 +1794,67 @@ class SessionsErrorTests(unittest.TestCase):
                         ((2, "", "sessions: empty steering message\n"), before),
                     )
 
+    def test_rm_retries_unreadable_corrupt_session_after_directory_write_restored(self):
+        self._saved(command="chat")
+        retained = self._snapshot()
+        path = self.store / "broken.json"
+        path.write_bytes(b'{"messages":')
+        mailbox = self.store / "broken" / "mailbox"
+        mailbox.mkdir(parents=True)
+        (mailbox / "20260101T000000.000000-abcdef.msg").write_bytes(
+            b"keep until removal succeeds"
+        )
+        before = self._snapshot()
+        file_mode = stat.S_IMODE(path.stat().st_mode)
+        store_mode = stat.S_IMODE(self.store.stat().st_mode)
+        denied = PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(path))
+
+        # Both reading the damaged envelope and unlinking it are denied.
+        # A failed removal must report the unlink error, not attempt to parse
+        # the file or discard its still-accessible mailbox.
+        path.chmod(0)
+        self.store.chmod(0o555)
+        try:
+            self.assertFalse(os.access(path, os.R_OK))
+            self.assertFalse(os.access(self.store, os.W_OK))
+            with self.subTest(phase="blocked"):
+                self.assertEqual(
+                    (self._run("rm", "broken"), stat.S_IMODE(path.stat().st_mode)),
+                    (
+                        (
+                            1,
+                            "",
+                            f"sessions: cannot delete session 'broken': {denied}\n",
+                        ),
+                        0,
+                    ),
+                )
+        finally:
+            self.store.chmod(store_mode)
+            if path.exists():
+                path.chmod(file_mode)
+        self.assertEqual(self._snapshot(), before)
+
+        # Restore directory access only for the retry: the envelope must
+        # still be unreadable. Removing it does not require reading its JSON.
+        path.chmod(0)
+        try:
+            self.assertFalse(os.access(path, os.R_OK))
+            self.assertTrue(os.access(self.store, os.W_OK))
+            with self.subTest(phase="retry"):
+                self.assertEqual(
+                    self._run("rm", "broken"),
+                    (0, "", "removed session 'broken'.\n"),
+                )
+        finally:
+            if path.exists():
+                path.chmod(file_mode)
+        self.assertEqual(self._snapshot(), retained)
+        self.assertEqual(
+            (self._run("rm", "broken"), self._snapshot()),
+            ((1, "", "sessions: no session named 'broken'\n"), retained),
+        )
+
     def test_rm_unreadable_corrupt_envelope_in_writable_store(self):
         self._saved(command="chat")
         expected = self._snapshot()
