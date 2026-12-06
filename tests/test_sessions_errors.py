@@ -223,6 +223,40 @@ class SessionsErrorTests(unittest.TestCase):
                 )
                 self.assertEqual(self._snapshot(), before)
 
+    def test_trailing_comma_in_transcript_is_not_a_saved_session(self):
+        self.store.mkdir()
+        path = self.store / "broken.json"
+        # A complete message followed by a dangling comma is not valid JSON.
+        # Listing must not silently recover a usable session from the fragment.
+        path.write_bytes(
+            b'{"command":"code","messages":[{"role":"user","content":"hello"},]}'
+        )
+        before = self._snapshot()
+        diagnostic = (
+            f"sessions: invalid session JSON in {path}: "
+            "Expecting value: line 1 column 65 (char 64)\n"
+        )
+        for args, expected in (
+            (("show", "broken"), (1, "", diagnostic)),
+            (("ls",), (0, "", EMPTY_STORE)),
+            (("ls", "--json"), (0, "[]\n", "")),
+            (("send", "latest", "hello"), (1, "", NO_CODE_SESSION)),
+            (("send", "broken", "hello"), (1, "", diagnostic)),
+        ):
+            with self.subTest(args=args):
+                self.assertEqual(
+                    (self._run(*args), self._snapshot()), (expected, before)
+                )
+
+        for expected in (
+            (0, "", "removed session 'broken'.\n"),
+            (1, "", "sessions: no session named 'broken'\n"),
+        ):
+            with self.subTest(expected=expected):
+                self.assertEqual(
+                    (self._run("rm", "broken"), self._snapshot()), (expected, {})
+                )
+
     def test_show_non_object_json_reports_a_malformed_envelope(self):
         self.store.mkdir()
         path = self.store / "broken.json"
@@ -980,6 +1014,38 @@ class SessionsErrorTests(unittest.TestCase):
         self.assertEqual(
             (self._run("send", saved.id, "-", stdin=" \t\n"), self._snapshot()),
             ((2, "", "sessions: empty steering message\n"), before),
+        )
+
+    def test_send_checks_entire_stdin_before_rejecting_an_empty_message(self):
+        saved = self._saved()
+        mailbox = self.store / saved.id / "mailbox"
+        empty = (2, "", "sessions: empty steering message\n")
+        before = self._snapshot()
+
+        # Multiple blank lines are empty; a blank first line alone is not enough
+        # to classify an input stream as empty.
+        self.assertEqual(
+            (self._run("send", saved.id, "-", stdin="\n \t\n"), self._snapshot()),
+            (empty, before),
+        )
+        result = self._run(
+            "send", saved.id, "-", stdin="\n \t\nfirst line\nsecond line\n"
+        )
+        self.assertEqual(
+            (result, [(p.suffix, p.read_bytes()) for p in mailbox.glob("*")]),
+            (
+                (
+                    0,
+                    "",
+                    f"queued steering message for session {saved.id} (1 pending)\n",
+                ),
+                [(".msg", b"first line\nsecond line")],
+            ),
+        )
+        before = self._snapshot()
+        self.assertEqual(
+            (self._run("send", "latest", "-", stdin="\n \t\n"), self._snapshot()),
+            (empty, before),
         )
 
     def test_invalid_protected_system_message_count_rejects_session(self):
