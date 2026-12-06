@@ -240,6 +240,68 @@ class SessionsErrorTests(unittest.TestCase):
                 )
                 self.assertEqual(self._snapshot(), before)
 
+    def test_json_object_without_session_fields_is_not_an_empty_transcript(self):
+        self.store.mkdir()
+        path = self.store / "broken.json"
+        stamp = "2026-01-01T00:00:00+00:00"
+        metadata = {"command": "code", "created": stamp, "updated": stamp}
+        invalid = (
+            1,
+            "",
+            "sessions: session 'broken' is malformed (expected an envelope)\n",
+        )
+
+        # Like imported envelopes, saved envelopes must have either a session
+        # marker or transcript field. Unrelated JSON and a metadata-only fragment
+        # must not become empty conversations merely because they parse as dicts.
+        for document in ({}, metadata):
+            path.write_text(json.dumps(document), encoding="utf-8")
+            for args, expected in (
+                (("show", "broken"), invalid),
+                (("ls",), (0, "", EMPTY_STORE)),
+                (("ls", "--json"), (0, "[]\n", "")),
+                (("send", "latest", "hello"), (1, "", NO_CODE_SESSION)),
+                (("send", "broken", "hello"), invalid),
+            ):
+                before = self._snapshot()
+                with self.subTest(document=document, args=args):
+                    self.assertEqual(
+                        (self._run(*args), self._snapshot()), (expected, before)
+                    )
+            with self.subTest(document=document, action="rm"):
+                self.assertEqual(
+                    (self._run("rm", "broken"), self._snapshot()),
+                    ((0, "", "removed session 'broken'.\n"), {}),
+                )
+
+        # Adding an explicit empty transcript makes this a legitimate legacy
+        # envelope even without the newer version marker. Latest must resolve it.
+        path.write_text(json.dumps(dict(metadata, messages=[])), encoding="utf-8")
+        before = self._snapshot()
+        code, out, err = self._run("ls", "--json")
+        self.assertEqual(
+            (code, json.loads(out), err, self._snapshot()),
+            (
+                0,
+                [
+                    {
+                        "id": "broken",
+                        "command": "code",
+                        "updated": stamp,
+                        "messages": 0,
+                        "model": None,
+                        "pending": 0,
+                    }
+                ],
+                "",
+                before,
+            ),
+        )
+        self.assertEqual(
+            (self._run("send", "latest", ""), self._snapshot()),
+            ((2, "", "sessions: empty steering message\n"), before),
+        )
+
     def test_corrupt_only_store_lists_as_empty_and_preserves_bad_bytes(self):
         self.store.mkdir()
         (self.store / "broken.json").write_bytes(b'{"unfinished":')
