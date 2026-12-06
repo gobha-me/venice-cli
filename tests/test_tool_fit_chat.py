@@ -943,6 +943,36 @@ class TestToolFitChat(unittest.TestCase):
                 self.assertEqual(out, "")
                 self.assertIn("complete text answer", err)
 
+    def test_nonfinal_or_nonassistant_provider_choice_is_not_a_completed_assessment(self):
+        # Even syntactically valid assessment text cannot certify a completed
+        # model turn if the provider marks the choice unfinished or gives it a
+        # non-assistant role.
+        for role, finish_reason, complete in (
+            ("assistant", "stop", True),
+            ("assistant", None, False),
+            ("user", "stop", False),
+        ):
+            with self.subTest(role=role, finish_reason=finish_reason):
+                self.client.post_json.reset_mock()
+                self.client.post_json.return_value["choices"] = [{
+                    "index": 0,
+                    "message": {"role": role, "content": ASSESSMENT},
+                    "finish_reason": finish_reason,
+                }]
+
+                rc, out, err = self.run_probe("--no-mcp")
+
+                self.client.post_json.assert_called_once()
+                self.assertEqual(self.client.post_json.call_args.args[1]["tool_choice"], "none")
+                self.mcp_invoke.assert_not_called()
+                if complete:
+                    self.assertEqual(rc, 0, err)
+                    self.assertEqual(json.loads(out)["final"], ASSESSMENT)
+                else:
+                    self.assertNotEqual(rc, 0, "incomplete or non-model turn cannot certify tool fit")
+                    self.assertEqual(out, "")
+                    self.assertTrue(err)
+
     def test_assessment_echoing_fake_client_key_is_redacted_without_breaking_json(self):
         fake_key = self.client.api_key
         self.client.post_json.return_value["choices"][0]["message"]["content"] = json.dumps({

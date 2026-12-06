@@ -268,6 +268,51 @@ class TestToolFitBudget(unittest.TestCase):
         self.assertEqual(self.client.post_json.call_args.args[1]["model"], "selected-model")
         self.assertEqual(json.loads(output)["cost_upper_bound_usd"], 0.3024)
 
+    def test_configured_chat_model_sets_quote_until_explicit_model_overrides_it(self):
+        self.client.get_json.return_value["data"].append({
+            "id": "configured-model",
+            "model_spec": {
+                "availableContextTokens": 40_000,
+                "capabilities": {"supportsFunctionCalling": True},
+                "pricing": {"input": {"usd": 5}, "output": {"usd": 25}},
+            },
+        })
+        self.config["defaults"] = {
+            "chat": {"model": "configured-model"},
+            "code": {"model": "test-model"},
+        }
+
+        # The coding model is assessed, not called. Its cheaper catalog rates
+        # cannot authorize a probe on the more expensive configured chat model.
+        status, output, error = self.invoke(
+            "--max-spend", "0.212992", "--max-tokens", "4096",
+        )
+        self.assertNotEqual(status, 0)
+        self.assertEqual(output, "")
+        self.assertIn("exceeds --max-spend", error)
+        self.client.post_json.assert_not_called()
+
+        for options, expected_model, bound in (
+            (("--max-spend", "0.3024"), "configured-model", 0.3024),
+            (("--model", "test-model", "--max-spend", "0.212992"), "test-model", 0.212992),
+        ):
+            with self.subTest(model=expected_model):
+                self.client.get_json.reset_mock()
+                self.client.post_json.reset_mock()
+
+                status, output, error = self.invoke(*options, "--max-tokens", "4096")
+
+                self.assertEqual(status, 0, error)
+                self.client.get_json.assert_called_once_with("/models", params={"type": "text"})
+                self.client.post_json.assert_called_once()
+                route, payload = self.client.post_json.call_args.args
+                self.assertEqual(route, "/chat/completions")
+                self.assertEqual(payload["model"], expected_model)
+                self.assertEqual(payload["tool_choice"], "none")
+                report = json.loads(output)
+                self.assertEqual(report["model"], expected_model)
+                self.assertEqual(report["cost_upper_bound_usd"], bound)
+
     def test_provider_reporting_a_different_priced_model_cannot_certify_run_cap(self):
         self.client.get_json.return_value["data"].append({
             "id": "higher-cost-model",
