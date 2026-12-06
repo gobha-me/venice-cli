@@ -1694,6 +1694,87 @@ class SessionsErrorTests(unittest.TestCase):
             ((1, "", NO_CODE_SESSION), after),
         )
 
+    def test_latest_rejects_store_with_chat_and_corrupt_code_and_pending_steers(self):
+        chat = self._saved(command="chat")
+        broken = self._saved(command="code")
+        envelope = broken.to_envelope()
+        envelope["messages"] = [{"content": "missing role"}]
+        (self.store / f"{broken.id}.json").write_text(
+            json.dumps(envelope), encoding="utf-8"
+        )
+        for saved in (chat, broken):
+            mailbox = self.store / saved.id / "mailbox"
+            mailbox.mkdir(parents=True)
+            (mailbox / "20260101T000000.000000-abcdef.msg").write_bytes(
+                f"retain queue for {saved.command}".encode()
+            )
+        before = self._snapshot()
+
+        # A nonempty listing and pre-existing mailboxes do not establish
+        # that a valid code session exists. Never fall back to the chat.
+        plain = (
+            f"{chat.id}  [chat]  {chat.updated}  1 msgs  fixture-model  (1 pending)\n"
+        )
+        with self.subTest(action="ls"):
+            self.assertEqual(
+                (self._run("ls"), self._snapshot()), ((0, plain, ""), before)
+            )
+        with self.subTest(action="ls --json"):
+            code, out, err = self._run("ls", "--json")
+            self.assertEqual(
+                (code, json.loads(out), err, self._snapshot()),
+                (
+                    0,
+                    [
+                        {
+                            "id": chat.id,
+                            "command": "chat",
+                            "updated": chat.updated,
+                            "messages": 1,
+                            "model": "fixture-model",
+                            "pending": 1,
+                        }
+                    ],
+                    "",
+                    before,
+                ),
+            )
+        with self.subTest(action="send latest"):
+            self.assertEqual(
+                (self._run("send", "latest", "hello"), self._snapshot()),
+                ((1, "", NO_CODE_SESSION), before),
+            )
+
+    def test_read_only_empty_store_keeps_missing_diagnostics_and_mode(self):
+        self.store.mkdir()
+        self.addCleanup(self.store.chmod, stat.S_IMODE(self.store.stat().st_mode))
+        self.store.chmod(0o555)
+        self.assertFalse(os.access(self.store, os.W_OK), "fixture must deny writes")
+
+        for args, expected in (
+            (("ls",), (0, "", EMPTY_STORE)),
+            (("ls", "--json"), (0, "[]\n", "")),
+            (
+                ("show", "absent"),
+                (1, "", f"sessions: no session 'absent' in {self.store}\n"),
+            ),
+            (
+                ("send", "absent", "hello"),
+                (1, "", "sessions: no session named 'absent'\n"),
+            ),
+            (("send", "latest", "hello"), (1, "", NO_CODE_SESSION)),
+            (("rm", "absent"), (1, "", "sessions: no session named 'absent'\n")),
+        ):
+            with self.subTest(args=args):
+                self.assertEqual(
+                    (
+                        self._run(*args),
+                        self._snapshot(),
+                        stat.S_IMODE(self.store.stat().st_mode),
+                    ),
+                    (expected, {}, 0o555),
+                )
+
 
 if __name__ == "__main__":
     unittest.main()
