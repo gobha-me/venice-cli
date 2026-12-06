@@ -3807,6 +3807,69 @@ class SessionsErrorTests(unittest.TestCase):
                         ),
                     )
 
+    def test_empty_steer_preserves_legacy_envelope_and_allows_valid_retry(self):
+        self.store.mkdir()
+        legacy_id = "legacy-v1"
+        path = self.store / f"{legacy_id}.json"
+        # A v1 envelope predates the context archive, protected system count,
+        # and resolved-model fields. Valid older stores must not be mistaken
+        # for corrupt sessions when named sends begin validating envelopes.
+        stamp = "2024-01-01T00:00:00+00:00"
+        path.write_text(
+            json.dumps(
+                {
+                    "venice_session": 1,
+                    "id": legacy_id,
+                    "command": "code",
+                    "created": stamp,
+                    "updated": stamp,
+                    "messages": [{"role": "user", "content": "older conversation"}],
+                }
+            ),
+            encoding="utf-8",
+        )
+        mailbox = self.store / legacy_id / "mailbox"
+        mailbox.mkdir(parents=True, mode=0o700)
+        mailbox.parent.chmod(0o700)
+        mailbox.chmod(0o700)
+        queued = mailbox / "20260101T000000.000000-abcdef.msg"
+        queued.write_bytes(b"retain queued steer")
+        queued.chmod(0o600)
+        before = self._snapshot()
+
+        for target in (legacy_id, "latest"):
+            for message, stdin in (("", "unused input"), ("-", " \t\n")):
+                with self.subTest(target=target, message=message):
+                    self.assertEqual(
+                        (
+                            self._run("send", target, message, stdin=stdin),
+                            self._snapshot(),
+                        ),
+                        ((2, "", "sessions: empty steering message\n"), before),
+                    )
+
+        # A real retry is allowed; it appends exactly one message without
+        # migrating the legacy envelope or consuming the previous steer.
+        result = self._run("send", legacy_id, "continue")
+        after = self._snapshot()
+        additions = [
+            (Path(name).parent, Path(name).suffix, entry)
+            for name, entry in after.items()
+            if name not in before
+        ]
+        self.assertEqual(
+            (result, {name: after.get(name) for name in before}, additions),
+            (
+                (
+                    0,
+                    "",
+                    f"queued steering message for session {legacy_id} (2 pending)\n",
+                ),
+                before,
+                [(mailbox.relative_to(self.store), ".msg", (0o600, b"continue"))],
+            ),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
