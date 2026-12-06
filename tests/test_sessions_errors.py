@@ -248,6 +248,33 @@ class SessionsErrorTests(unittest.TestCase):
                 )
                 self.assertEqual(self._snapshot(), before)
 
+    def test_whitespace_only_session_rejects_stdin_steer_before_reading_input(self):
+        self.store.mkdir()
+        path = self.store / "broken.json"
+        # Whitespace-only JSON is not an empty transcript. Resolve the corrupt
+        # target before consuming input from a caller that may still be writing.
+        path.write_bytes(b" \n\t")
+        before = self._snapshot()
+        diagnostic = (
+            f"sessions: invalid session JSON in {path}: "
+            "Expecting value: line 2 column 2 (char 3)\n"
+        )
+        with self.subTest(action="show"):
+            self.assertEqual(self._run("show", "broken"), (1, "", diagnostic))
+        with self.subTest(action="list"):
+            self.assertEqual(self._run("ls", "--json"), (0, "[]\n", ""))
+        for target, expected in (
+            ("latest", NO_CODE_SESSION),
+            ("broken", diagnostic),
+        ):
+            with self.subTest(target=target, check="diagnostic and stdin"):
+                self.assertEqual(
+                    self._run_with_unconsumed_stdin("send", target, "-"),
+                    ((1, "", expected), "keep this input\nnext line\n"),
+                )
+            with self.subTest(target=target, check="store"):
+                self.assertEqual(self._snapshot(), before)
+
     def test_trailing_comma_in_transcript_is_not_a_saved_session(self):
         self.store.mkdir()
         path = self.store / "broken.json"
@@ -444,6 +471,90 @@ class SessionsErrorTests(unittest.TestCase):
                 self.assertEqual(
                     (self._run(*args), self._snapshot()), (result, expected)
                 )
+
+    def test_failed_then_successful_rm_keeps_remaining_session_and_rejects_stale_id(
+        self,
+    ):
+        older = self._saved()
+        newest = self._saved()
+        # Give latest an unambiguous ordering independent of save timing.
+        for session, updated in (
+            (older, "2026-01-01T00:00:00+00:00"),
+            (newest, "2026-01-02T00:00:00+00:00"),
+        ):
+            envelope = session.to_envelope()
+            envelope["updated"] = updated
+            (self.store / f"{session.id}.json").write_text(
+                json.dumps(envelope), encoding="utf-8"
+            )
+            mailbox = self.store / session.id / "mailbox"
+            mailbox.mkdir(parents=True)
+            (mailbox / "20260101T000000.000000-abcdef.msg").write_bytes(
+                session.id.encode("ascii")
+            )
+
+        before = self._snapshot()
+        original_mode = stat.S_IMODE(self.store.stat().st_mode)
+        denied = PermissionError(
+            errno.EACCES,
+            os.strerror(errno.EACCES),
+            str(self.store / f"{newest.id}.json"),
+        )
+        self.store.chmod(0o555)
+        try:
+            self.assertFalse(os.access(self.store, os.W_OK))
+            self.assertEqual(
+                self._run("rm", newest.id),
+                (1, "", f"sessions: cannot delete session {newest.id!r}: {denied}\n"),
+            )
+            self.assertEqual(self._snapshot(), before)
+        finally:
+            self.store.chmod(original_mode)
+
+        remaining = {
+            name: entry
+            for name, entry in before.items()
+            if Path(name).parts[0] not in (newest.id, f"{newest.id}.json")
+        }
+        self.assertEqual(
+            (self._run("rm", newest.id), self._snapshot()),
+            ((0, "", f"removed session {newest.id!r}.\n"), remaining),
+        )
+        for args, expected in (
+            (
+                ("show", newest.id),
+                (1, "", f"sessions: no session {newest.id!r} in {self.store}\n"),
+            ),
+            (
+                ("send", newest.id, ""),
+                (1, "", f"sessions: no session named {newest.id!r}\n"),
+            ),
+            (
+                ("rm", newest.id),
+                (1, "", f"sessions: no session named {newest.id!r}\n"),
+            ),
+            (
+                ("send", "latest", ""),
+                (2, "", "sessions: empty steering message\n"),
+            ),
+        ):
+            with self.subTest(args=args):
+                self.assertEqual(
+                    (self._run(*args), self._snapshot()), (expected, remaining)
+                )
+
+        # latest must now resolve to the remaining conversation, not the deleted
+        # id. Its original queued message must survive the failed operations.
+        mailbox = self.store / older.id / "mailbox"
+        self.assertEqual(
+            self._run("send", "latest", "follow up"),
+            (0, "", f"queued steering message for session {older.id} (2 pending)\n"),
+        )
+        self.assertEqual(
+            sorted(path.read_bytes() for path in mailbox.glob("*.msg")),
+            sorted([older.id.encode("ascii"), b"follow up"]),
+        )
+        self.assertFalse((self.store / newest.id).exists())
 
     def _assert_empty_message_rejected(self, text, *, stdin=""):
         saved = self._saved()
