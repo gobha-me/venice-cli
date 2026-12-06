@@ -2782,6 +2782,53 @@ class SessionsErrorTests(unittest.TestCase):
             ),
         )
 
+    def test_show_imported_transcript_errors_preserve_saved_store(self):
+        saved = self._saved()
+        mailbox = self.store / saved.id / "mailbox"
+        mailbox.mkdir(parents=True)
+        (mailbox / "20260101T000000.000000-abcdef.msg").write_bytes(b"keep queued")
+        before = self._snapshot()
+        source = Path("exported.json")
+
+        # A missing explicit transcript filename is not a missing store id.
+        with self.subTest(state="missing"):
+            self.assertEqual(
+                (self._run("show", str(source)), source.exists(), self._snapshot()),
+                (
+                    (
+                        1,
+                        "",
+                        "sessions: cannot read transcript exported.json: no such file\n",
+                    ),
+                    False,
+                    before,
+                ),
+            )
+
+        malformed = "sessions: transcript must be a JSON list of message objects\n"
+        cases = (
+            (
+                b"{",
+                (
+                    "sessions: invalid session JSON in exported.json: "
+                    "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)\n"
+                ),
+            ),
+            (b'[{"content":"missing role"}]', malformed),
+            (b'{"unrelated":[]}', malformed),
+        )
+        for payload, diagnostic in cases:
+            source.write_bytes(payload)
+            with self.subTest(payload=payload):
+                self.assertEqual(
+                    (
+                        self._run("show", str(source)),
+                        source.read_bytes(),
+                        self._snapshot(),
+                    ),
+                    ((1, "", diagnostic), payload, before),
+                )
+
 
 if __name__ == "__main__":
     unittest.main()
