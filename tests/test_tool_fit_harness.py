@@ -1094,6 +1094,40 @@ class TestToolFitHarness(unittest.TestCase):
                 self.assertEqual({file: file.read_bytes() for file in first.rglob("*") if file.is_file()},
                                  original)
 
+    def test_duplicate_probe_spend_fields_do_not_certify_a_run(self):
+        first, _ = self.read_report()
+        original = {file: file.read_bytes() for file in first.rglob("*") if file.is_file()}
+        run_command = self.run_command
+
+        # In each case a normal JSON decoder retaining the last value would
+        # see an apparently affordable run. The earlier value contradicts it.
+        # A successful child process must not certify ambiguous cost metadata.
+        for field, earlier in (("cost_upper_bound_usd", 0.30),
+                               ("effective_max_spend_usd", 0.30)):
+            with self.subTest(field=field):
+                self.commands.clear()
+
+                def ambiguous_reply(command, **kwargs):
+                    completed = run_command(command, **kwargs)
+                    if Path(command[0]).name == "venice":
+                        completed.stdout = (
+                            "{" + json.dumps(field) + ": " + json.dumps(earlier)
+                            + ", " + completed.stdout[1:]
+                        )
+                    return completed
+
+                with mock.patch.object(self, "run_command", side_effect=ambiguous_reply):
+                    status, out, err = self.run_harness()
+
+                self.assertEqual([Path(command[0]).name for command, _ in self.commands],
+                                 ["gh", "venice"])
+                self.assertNotEqual(status, 0, "ambiguous spend metadata must not certify a run")
+                self.assertEqual(out, "")
+                self.assertIn("tool-fit:", err)
+                self.assertEqual(list(self.output.iterdir()), [first])
+                self.assertEqual({file: file.read_bytes() for file in first.rglob("*")
+                                  if file.is_file()}, original)
+
     def test_published_report_preserves_exact_catalog_bound_and_caps(self):
         # The subprocess has already established that this exact quote fits.
         # Keep the precision in the report consumers read from disk, not only
@@ -1139,6 +1173,31 @@ class TestToolFitHarness(unittest.TestCase):
 
         self.assertEqual([Path(command[0]).name for command, _ in self.commands], ["gh", "venice"])
         self.assertNotEqual(status, 0, "measured spend exceeds the effective cap")
+        self.assertEqual(out, "")
+        self.assertIn("spend", err.lower())
+        self.assertEqual(list(self.output.iterdir()), [first])
+        self.assertEqual({file: file.read_bytes() for file in first.rglob("*") if file.is_file()},
+                         original)
+
+    def test_whole_bill_above_cap_cannot_be_hidden_by_main_loop_spend(self):
+        # CostLedger.total counts only the main loop; billed_total includes
+        # off-loop charges. Even if an implementation accidentally incurs
+        # extra charges, the harness must not report a within-cap run merely
+        # because the main-loop subtotal fits.
+        self.cost_upper_bound = 0.22
+        self.usage = {"prompt_tokens": 200, "completion_tokens": 50,
+                      "total": 0.20, "billed_total": 0.20, "unpriced": False}
+        first, report = self.read_report()
+        self.assertEqual(report["usage"]["billed_total"], 0.20)
+        original = {file: file.read_bytes() for file in first.rglob("*") if file.is_file()}
+
+        self.commands.clear()
+        self.usage["billed_total"] = 0.23
+        status, out, err = self.run_harness()
+
+        self.assertEqual([Path(command[0]).name for command, _ in self.commands],
+                         ["gh", "venice"])
+        self.assertNotEqual(status, 0, "the full bill exceeds the effective $0.22 cap")
         self.assertEqual(out, "")
         self.assertIn("spend", err.lower())
         self.assertEqual(list(self.output.iterdir()), [first])
