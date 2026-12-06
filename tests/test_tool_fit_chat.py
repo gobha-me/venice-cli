@@ -510,6 +510,41 @@ class TestToolFitChat(unittest.TestCase):
         self.assertEqual(out, "")
         self.assertIn("unknown MCP server 'missing'", err)
 
+    def test_explicit_mcp_selection_replaces_defaults_and_validates_all_names(self):
+        archive = {"url": "https://archive.example.test/mcp"}
+        self.config["mcpServers"]["archive"] = archive
+        # The configured docs server must not be attached if the operator
+        # explicitly requests only archive for the probe.
+        self.attach.return_value = contextlib.nullcontext([chat._agent.Tool(
+            "archive_find", "Find archived documents.", self.mcp_schema, self.mcp_invoke,
+        )])
+
+        rc, out, err = self.run_probe("--mcp", "archive")
+
+        self.assertEqual(rc, 0, err)
+        self.attach.assert_called_once_with([("archive", archive)])
+        self.client.post_json.assert_called_once()
+        payload = self.client.post_json.call_args.args[1]
+        self.assertEqual(payload["tool_choice"], "none")
+        names = [row["function"]["name"] for row in payload["tools"]]
+        self.assertIn("archive_find", names)
+        self.assertNotIn("docs_find", names)
+        inventory = json.loads(out)["tools_by_command"]
+        self.assertIn("archive_find", inventory["venice chat --tools"])
+        self.assertNotIn("archive_find", inventory["venice code"])
+        self.mcp_invoke.assert_not_called()
+
+        self.attach.reset_mock()
+        self.client.post_json.reset_mock()
+        rc, out, err = self.run_probe("--mcp", "archive", "--mcp", "missing")
+
+        self.assertNotEqual(rc, 0)
+        self.assertEqual(out, "")
+        self.assertIn("unknown MCP server 'missing'", err)
+        self.attach.assert_not_called()
+        self.client.post_json.assert_not_called()
+        self.mcp_invoke.assert_not_called()
+
     def test_paginated_mcp_discovery_supplies_all_schemas_before_completion(self):
         def tool(name):
             return SimpleNamespace(name=name, description=name, input_schema=self.mcp_schema)

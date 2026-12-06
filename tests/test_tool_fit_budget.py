@@ -77,6 +77,28 @@ class TestToolFitBudget(unittest.TestCase):
         self.assertIn("cost bound $0.213012 exceeds --max-spend", error)
         self.client.post_json.assert_not_called()
 
+    def test_configured_output_limit_is_reserved_and_explicit_limit_wins(self):
+        # At this cap, the configured 4097-token output would cost one token
+        # too much. Overriding it to 4096 must affect both the quote and the
+        # actual completion request, not just the value displayed in JSON.
+        self.config["defaults"] = {"chat": {"max_tokens": 4097}}
+
+        status, output, error = self.invoke("--max-spend", "0.212992")
+
+        self.assertEqual(status, 1, error)
+        self.assertEqual(output, "")
+        self.assertIn("exceeds --max-spend", error)
+        self.client.post_json.assert_not_called()
+
+        status, output, error = self.invoke(
+            "--max-spend", "0.212992", "--max-tokens", "4096",
+        )
+
+        self.assertEqual(status, 0, error)
+        self.client.post_json.assert_called_once()
+        self.assertEqual(self.client.post_json.call_args.args[1]["max_tokens"], 4096)
+        self.assertEqual(json.loads(output)["cost_upper_bound_usd"], 0.212992)
+
     def test_uncapped_session_still_enforces_the_run_cap(self):
         options = ("--session-max-spend", "-1", "--max-tokens", "4096")
 

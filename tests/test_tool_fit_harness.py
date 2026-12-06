@@ -424,6 +424,31 @@ class TestToolFitHarness(unittest.TestCase):
         self.assertEqual(local.read_bytes(), original)
         self.assertEqual([Path(command[0]).name for command, _ in self.commands], ["gh", "venice"])
 
+    def test_one_gap_draft_preserves_distinct_evidence_from_the_same_task(self):
+        # A missing capability and a practical time-saver can be two facets of
+        # the same improvement. Deduplicate the issue, not its distinct evidence.
+        key = "batch-image-export"
+        missing = "Export every view in one operation."
+        saver = "Reuse the selected output format across every view."
+        other = "Export archived views together."
+        self.answers = {
+            "images": answer("limp", missing=[(key, missing)], time_savers=[(key, saver)]),
+            "documents": answer("yes", time_savers=[(key, other)]),
+            "code": answer("yes"),
+        }
+
+        path, report = self.read_report()
+
+        self.assertEqual([draft["key"] for draft in report["draft_issues"]], [key])
+        self.assertEqual([file.name for file in (path / "drafts").iterdir()], [key + ".md"])
+        self.assertEqual(report["results"], [{**task, **self.answers[task["id"]]} for task in TASKS])
+        body = report["draft_issues"][0]["body"]
+        local = (path / "drafts" / (key + ".md")).read_text(encoding="utf-8")
+        for summary in (missing, saver, other):
+            with self.subTest(summary=summary):
+                self.assertIn(summary, body)
+                self.assertIn(summary, local)
+
     def test_existing_issue_with_same_draft_title_suppresses_new_draft(self):
         self.issues = [{"title": "Tool gap: batch image export", "body": None}]
 
