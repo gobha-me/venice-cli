@@ -2968,6 +2968,67 @@ class SessionsErrorTests(unittest.TestCase):
             ),
         )
 
+    def test_empty_steer_does_not_confuse_unicode_text_with_whitespace(self):
+        saved = self._saved()
+        mailbox = self.store / saved.id / "mailbox"
+
+        # One non-ASCII character is enough to make the input nonempty.
+        # Trim surrounding whitespace but do not discard significant text.
+        self.assertEqual(
+            (
+                self._run("send", saved.id, "-", stdin="\u00a0\t\u00e9\u3000\n"),
+                [(p.suffix, p.read_bytes()) for p in mailbox.glob("*")],
+            ),
+            (
+                (
+                    0,
+                    "",
+                    f"queued steering message for session {saved.id} (1 pending)\n",
+                ),
+                [(".msg", "\u00e9".encode("utf-8"))],
+            ),
+        )
+        before = self._snapshot()
+        self.assertEqual(
+            (
+                self._run("send", "latest", "\u00a0\t\u3000\n"),
+                self._snapshot(),
+            ),
+            ((2, "", "sessions: empty steering message\n"), before),
+        )
+
+    def test_rm_read_only_files_in_writable_store(self):
+        self._saved(command="chat")
+        remaining = self._snapshot()
+        saved = self._saved()
+        envelope = self.store / f"{saved.id}.json"
+        mailbox = self.store / saved.id / "mailbox"
+        mailbox.mkdir(parents=True)
+        queued = mailbox / "20260101T000000.000000-abcdef.msg"
+        queued.write_bytes(b"remove with session")
+        envelope.chmod(0o400)
+        queued.chmod(0o400)
+
+        # Unlink requires write permission on the parent directories,
+        # not on the envelope or mailbox message itself.
+        self.assertEqual(
+            (
+                os.access(envelope, os.W_OK),
+                os.access(queued, os.W_OK),
+                os.access(self.store, os.W_OK),
+                os.access(mailbox, os.W_OK),
+            ),
+            (False, False, True, True),
+        )
+        self.assertEqual(
+            (self._run("rm", saved.id), self._snapshot()),
+            ((0, "", f"removed session {saved.id!r}.\n"), remaining),
+        )
+        self.assertEqual(
+            (self._run("rm", saved.id), self._snapshot()),
+            ((1, "", f"sessions: no session named {saved.id!r}\n"), remaining),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
