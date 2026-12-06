@@ -1307,6 +1307,37 @@ class SessionsErrorTests(unittest.TestCase):
                 with self.subTest(messages=messages, args=args, check="store contents"):
                     self.assertEqual(self._snapshot(), before)
 
+    def test_corrupt_transcript_with_non_object_members_is_not_steerable(self):
+        saved = self._saved()
+        path = self.store / f"{saved.id}.json"
+        envelope = saved.to_envelope()
+        valid_message = envelope["messages"][0]
+        mailbox = self.store / saved.id / "mailbox"
+        mailbox.mkdir(parents=True)
+        (mailbox / "20260101T000000.000000-abcdef.msg").write_bytes(b"keep queued")
+        invalid = (
+            1,
+            "",
+            "sessions: transcript must be a JSON list of message objects\n",
+        )
+
+        # A valid first message must not hide a corrupt later entry. Strings
+        # and arrays containing "role" are not message objects either.
+        for member in (None, 7, "role", ["role"]):
+            envelope["messages"] = [valid_message, member]
+            path.write_text(json.dumps(envelope), encoding="utf-8")
+            before = self._snapshot()
+            for args, expected in (
+                (("show", saved.id), invalid),
+                (("ls", "--json"), (0, "[]\n", "")),
+                (("send", "latest", "hello"), (1, "", NO_CODE_SESSION)),
+                (("send", saved.id, "hello"), invalid),
+            ):
+                with self.subTest(member=member, args=args, check="diagnostic"):
+                    self.assertEqual(self._run(*args), expected)
+                with self.subTest(member=member, args=args, check="store contents"):
+                    self.assertEqual(self._snapshot(), before)
+
     def test_corrupt_transcript_after_valid_turn_is_not_a_saved_session(self):
         saved = self._saved(command="chat")
         broken = self._saved()
