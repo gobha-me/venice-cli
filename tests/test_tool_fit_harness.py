@@ -1145,6 +1145,46 @@ class TestToolFitHarness(unittest.TestCase):
         self.assertEqual({file: file.read_bytes() for file in first.rglob("*") if file.is_file()},
                          original)
 
+    def test_zero_spend_is_valid_but_negative_spend_values_cannot_publish_success(self):
+        # A zero effective cap is possible with a free model and a zero session
+        # cap. In contrast, negative prices/caps cannot be a cost certification.
+        run_command = self.run_command
+        fields = {"cost_upper_bound_usd": 0, "effective_max_spend_usd": 0}
+        self.usage = {"prompt_tokens": 200, "completion_tokens": 50,
+                      "total": 0, "billed_total": 0, "unpriced": False}
+
+        def spend_reply(command, **kwargs):
+            completed = run_command(command, **kwargs)
+            if Path(command[0]).name == "venice":
+                reply = json.loads(completed.stdout)
+                reply.update(fields)
+                completed.stdout = json.dumps(reply)
+            return completed
+
+        with mock.patch.object(self, "run_command", side_effect=spend_reply):
+            first, report = self.read_report()
+            self.assertEqual(report["cost_upper_bound_usd"], 0)
+            self.assertEqual(report["effective_max_spend_usd"], 0)
+            self.assertEqual(report["usage"]["billed_total"], 0)
+            original = {file: file.read_bytes() for file in first.rglob("*") if file.is_file()}
+
+            for target, key in ((fields, "cost_upper_bound_usd"),
+                                (fields, "effective_max_spend_usd"),
+                                (self.usage, "total"),
+                                (self.usage, "billed_total")):
+                with self.subTest(field=key), mock.patch.dict(target, {key: -0.01}):
+                    self.commands.clear()
+                    status, out, err = self.run_harness()
+
+                    self.assertEqual([Path(command[0]).name for command, _ in self.commands],
+                                     ["gh", "venice"])
+                    self.assertNotEqual(status, 0, "negative spend must not certify a run")
+                    self.assertEqual(out, "")
+                    self.assertIn("spend", err.lower())
+                    self.assertEqual(list(self.output.iterdir()), [first])
+                    self.assertEqual({file: file.read_bytes() for file in first.rglob("*")
+                                      if file.is_file()}, original)
+
     def test_failed_draft_write_preserves_previously_published_report(self):
         path, _ = self.read_report()
         previous_files = {file: file.read_bytes() for file in path.rglob("*") if file.is_file()}

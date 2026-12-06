@@ -772,6 +772,37 @@ class TestToolFitChat(unittest.TestCase):
         self.assertEqual(out, "")
         self.assertIn("complete text answer", err)
 
+    def test_local_paid_and_coding_calls_are_not_dispatched_even_with_yes(self):
+        # The reference schemas include paid tools and mutating coding tools.
+        # Auto-confirm must not turn the evaluation into an actual task run.
+        for name, arguments in (
+            ("venice_image", {"prompt": "A blue circle."}),
+            ("write_file", {"path": "example.txt", "content": "new text"}),
+        ):
+            with self.subTest(name=name), mock.patch.object(
+                chat._mcp, "image_tool", autospec=True,
+            ) as image, mock.patch.object(chat._code, "write_file", autospec=True) as write:
+                self.client.post_json.reset_mock()
+                self.client.post_json.return_value["choices"] = [{
+                    "message": {"content": ASSESSMENT, "tool_calls": [{
+                        "id": "call-1", "type": "function",
+                        "function": {"name": name, "arguments": json.dumps(arguments)},
+                    }]},
+                    "finish_reason": "tool_calls",
+                }]
+
+                rc, out, err = self.run_probe("--no-mcp", "--tool", name, "--yes")
+
+                self.client.post_json.assert_called_once()
+                payload = self.client.post_json.call_args.args[1]
+                self.assertEqual(payload["tool_choice"], "none")
+                self.assertEqual([row["function"]["name"] for row in payload["tools"]], [name])
+                image.assert_not_called()
+                write.assert_not_called()
+                self.assertNotEqual(rc, 0)
+                self.assertEqual(out, "")
+                self.assertIn("complete text answer", err)
+
     def test_tool_call_finish_reason_cannot_pass_as_an_assessment(self):
         for finish_reason, call_field in (
             ("tool_calls", {}),

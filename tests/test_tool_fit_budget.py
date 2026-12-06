@@ -70,6 +70,27 @@ class TestToolFitBudget(unittest.TestCase):
         self.client.post_json.assert_called_once()
         self.assertLessEqual(json.loads(output)["cost_upper_bound_usd"], 0.212992)
 
+    def test_normal_chat_keeps_per_tool_and_session_spend_caps_separate(self):
+        # Tool-fit gives --max-spend a new total-run meaning. Ordinary chat
+        # must retain the existing per-tool cap and independent loop ledger.
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with mock.patch.object(chat._openai, "build_openai", return_value=object()), \
+                mock.patch.object(chat._agent, "builtin_tools",
+                                  wraps=chat._agent.builtin_tools) as build_tools, \
+                mock.patch.object(chat._agent, "run_loop", return_value=0) as loop, \
+                contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            status = main([
+                "chat", "--tools", "--no-mcp", "--no-stream", "--max-spend", "0.09",
+                "--session-max-spend", "0.25", "Use the available tools for a task.",
+            ])
+
+        self.assertEqual(status, 0, stderr.getvalue())
+        build_tools.assert_called_once()
+        self.assertEqual(build_tools.call_args.kwargs["max_spend"], 0.09)
+        loop.assert_called_once()
+        self.assertEqual(loop.call_args.kwargs["ledger"].max_spend, 0.25)
+        self.client.post_json.assert_not_called()  # no separate tool-fit completion
+
     def test_one_more_output_token_exceeds_an_exact_cap(self):
         status, output, error = self.invoke("--max-spend", "0.212992", "--max-tokens", "4097")
 
