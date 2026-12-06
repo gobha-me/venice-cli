@@ -2598,6 +2598,84 @@ class SessionsErrorTests(unittest.TestCase):
                 with self.subTest(check="store contents"):
                     self.assertEqual(self._snapshot(), before)
 
+    def test_rm_retry_without_directory_read_permission(self):
+        self._saved(command="chat")
+        unrelated = self._snapshot()
+        saved = self._saved()
+        mailbox = self.store / saved.id / "mailbox"
+        mailbox.mkdir(parents=True)
+        (mailbox / "20260101T000000.000000-abcdef.msg").write_bytes(b"keep until rm")
+        before = self._snapshot()
+        path = self.store / f"{saved.id}.json"
+        denied = PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(path))
+        original_mode = stat.S_IMODE(self.store.stat().st_mode)
+
+        # A search-only directory allows access by known name but not deletion.
+        self.store.chmod(0o100)
+        try:
+            self.assertEqual(
+                tuple(
+                    os.access(self.store, flag) for flag in (os.R_OK, os.W_OK, os.X_OK)
+                ),
+                (False, False, True),
+            )
+            self.assertEqual(
+                (self._run("rm", saved.id), stat.S_IMODE(self.store.stat().st_mode)),
+                (
+                    (
+                        1,
+                        "",
+                        f"sessions: cannot delete session {saved.id!r}: {denied}\n",
+                    ),
+                    0o100,
+                ),
+            )
+        finally:
+            self.store.chmod(original_mode)
+        self.assertEqual(self._snapshot(), before)
+
+        # Grant only write permission: discovery still cannot enumerate the
+        # store, but known IDs support direct lookup and removal. Empty input
+        # must not initialize or modify a mailbox to compensate for that.
+        self.store.chmod(0o300)
+        try:
+            self.assertEqual(
+                tuple(
+                    os.access(self.store, flag) for flag in (os.R_OK, os.W_OK, os.X_OK)
+                ),
+                (False, True, True),
+            )
+            for args, expected in (
+                (("ls",), (0, "", EMPTY_STORE)),
+                (("ls", "--json"), (0, "[]\n", "")),
+                (("send", "latest", ""), (1, "", NO_CODE_SESSION)),
+                (("send", saved.id, ""), (2, "", "sessions: empty steering message\n")),
+                (("rm", "absent"), (1, "", "sessions: no session named 'absent'\n")),
+            ):
+                with self.subTest(args=args):
+                    self.assertEqual(
+                        (self._run(*args), stat.S_IMODE(self.store.stat().st_mode)),
+                        (expected, 0o300),
+                    )
+                    # Inspect through the known paths, without granting read
+                    # permission to the store or changing the next command's fixture.
+                    self.assertEqual(path.read_bytes(), before[path.name][1])
+                    self.assertEqual(
+                        sorted(p.read_bytes() for p in mailbox.iterdir()),
+                        [b"keep until rm"],
+                    )
+            self.assertEqual(
+                (self._run("rm", saved.id), stat.S_IMODE(self.store.stat().st_mode)),
+                ((0, "", f"removed session '{saved.id}'.\n"), 0o300),
+            )
+            self.assertEqual(
+                self._run("rm", saved.id),
+                (1, "", f"sessions: no session named {saved.id!r}\n"),
+            )
+        finally:
+            self.store.chmod(original_mode)
+        self.assertEqual(self._snapshot(), unrelated)
+
     def test_empty_steer_distinguishes_corrupt_session_from_repaired_session(self):
         saved = self._saved()
         path = self.store / f"{saved.id}.json"
