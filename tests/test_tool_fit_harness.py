@@ -506,6 +506,30 @@ class TestToolFitHarness(unittest.TestCase):
         self.assertCountEqual([draft["key"] for draft in report["draft_issues"]], expected)
         self.assertCountEqual([file.stem for file in (path / "drafts").iterdir()], expected)
 
+    def test_adjacent_issue_gap_markers_deduplicate_each_capability(self):
+        archive = "<!-- tool-fit-gap: archive-reader -->"
+        index = "<!-- tool-fit-gap: project-index -->"
+        for body, tracked in (
+            (f"{archive}\n{index}\n", {"archive-reader", "project-index"}),
+            (f"{archive} {index}\n", {"archive-reader", "project-index"}),
+            (f"```markdown\n{archive} {index}\n```\n", set()),
+        ):
+            with self.subTest(body=body):
+                self.issues = [{"title": "Design archive improvements", "body": body}]
+
+                path, report = self.read_report()
+
+                # Both live markers denote tracked capabilities, regardless
+                # of line wrapping. Example markers denote neither.
+                expected = {"archive-reader", "project-index",
+                            "batch-image-export", "offline-preview"} - tracked
+                self.assertCountEqual([draft["key"] for draft in report["draft_issues"]],
+                                      expected)
+                self.assertCountEqual([file.stem for file in (path / "drafts").iterdir()],
+                                      expected)
+                self.assertEqual(report["results"],
+                                 [{**task, **self.answers[task["id"]]} for task in TASKS])
+
     def test_all_tracked_gaps_keep_assessments_without_creating_drafts(self):
         self.issues = [
             {"title": "Batch image export", "body": None},

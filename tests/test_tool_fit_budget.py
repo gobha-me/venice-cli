@@ -162,6 +162,45 @@ class TestToolFitBudget(unittest.TestCase):
                     self.assertEqual(output, "")
                     self.assertIn("spend", error.lower())
 
+    def test_conflicting_provider_usage_cannot_certify_run_cap(self):
+        client = VeniceClient("test-fake-key", base_url="https://venice.example.test")
+        self.build_client.return_value = client
+        catalog = json.dumps(self.client.get_json.return_value).encode("utf-8")
+        completion = {**self.client.post_json.return_value,
+                      "usage": {"prompt_tokens": 32_768, "completion_tokens": 4096}}
+        valid = json.dumps(completion)
+
+        # A turn with 4,096 output tokens costs exactly the preflight cap;
+        # 4,097 costs more. A malformed provider response containing both
+        # counts must not certify the cheaper count based on JSON key order.
+        for counts in ((4096,), (4097, 4096), (4096, 4097)):
+            with self.subTest(counts=counts):
+                fields = ", ".join(f'"completion_tokens": {count}' for count in counts)
+                wire_completion = valid.replace(
+                    '"completion_tokens": 4096', fields,
+                ).encode("utf-8")
+
+                def request(method, path, **kwargs):
+                    if (method, path) == ("GET", "/models"):
+                        return 200, "application/json", catalog
+                    self.assertEqual((method, path), ("POST", "/chat/completions"))
+                    return 200, "application/json", wire_completion
+
+                with mock.patch.object(client, "request", side_effect=request) as transport:
+                    status, output, error = self.invoke(
+                        "--max-spend", "0.212992", "--max-tokens", "4096",
+                    )
+
+                self.assertEqual([call.args for call in transport.call_args_list],
+                                 [("GET", "/models"), ("POST", "/chat/completions")])
+                if counts == (4096,):
+                    self.assertEqual(status, 0, error)
+                    self.assertAlmostEqual(json.loads(output)["usage"]["billed_total"], 0.212992)
+                else:
+                    self.assertNotEqual(status, 0, "contradictory usage cannot certify spend")
+                    self.assertEqual(output, "")
+                    self.assertTrue(error)
+
     def test_plain_text_probe_cannot_report_success_above_the_cap(self):
         # The output format must not change the spend contract. The catalog
         # advertises a 32,768-token window, but the completion reports an input
