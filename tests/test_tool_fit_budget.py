@@ -201,6 +201,35 @@ class TestToolFitBudget(unittest.TestCase):
                     self.assertEqual(output, "")
                     self.assertTrue(error)
 
+    def test_usage_total_tokens_must_reconcile_at_exact_spend_cap(self):
+        # The reported prompt and completion counts exactly consume the
+        # reservation. An extra token in the provider's total cannot be
+        # accounted for within that reservation, regardless of which of
+        # these two positive-rate buckets it belongs to.
+        for total_tokens in (36_864, 36_865):
+            with self.subTest(total_tokens=total_tokens):
+                self.client.post_json.reset_mock()
+                self.client.post_json.return_value["usage"] = {
+                    "prompt_tokens": 32_768,
+                    "completion_tokens": 4096,
+                    "total_tokens": total_tokens,
+                }
+
+                status, output, error = self.invoke(
+                    "--max-spend", "0.212992", "--max-tokens", "4096",
+                )
+
+                self.client.post_json.assert_called_once()
+                self.assertEqual(self.client.post_json.call_args.args[1]["max_tokens"], 4096)
+                if total_tokens == 36_864:
+                    self.assertEqual(status, 0, error)
+                    reply = json.loads(output)
+                    self.assertAlmostEqual(reply["usage"]["billed_total"], 0.212992)
+                else:
+                    self.assertNotEqual(status, 0, "an inconsistent total cannot certify spend")
+                    self.assertEqual(output, "")
+                    self.assertRegex(error.lower(), r"usage|token|spend")
+
     def test_plain_text_probe_cannot_report_success_above_the_cap(self):
         # The output format must not change the spend contract. The catalog
         # advertises a 32,768-token window, but the completion reports an input
@@ -896,6 +925,51 @@ class TestToolFitBudget(unittest.TestCase):
                 self.assertEqual(usage["cache_read_tokens"], 200)
                 self.assertEqual(usage["cache_write_tokens"], 400)
                 self.assertAlmostEqual(usage["billed_total"], 0.0064, places=9)
+
+    def test_conflicting_cache_write_counts_do_not_report_a_priced_estimate(self):
+        self.spec["pricing"].update({
+            "cache_input": {"usd": 1},
+            "cache_write": {"usd": 6},
+            "cache_write_1h": {"usd": 10},
+        })
+        # Valid breakdown: 200 reads, 100 five-minute writes, 300 one-hour
+        # writes and 400 uncached tokens. A conflicting aggregate write count
+        # cannot be silently substituted for the two itemized counts.
+        for write_count in (400, 300, 500):
+            with self.subTest(write_count=write_count):
+                self.client.post_json.reset_mock()
+                self.client.post_json.return_value["usage"] = {
+                    "prompt_tokens": 1000,
+                    "completion_tokens": 50,
+                    "prompt_tokens_details": {
+                        "cached_tokens": 200,
+                        "cache_creation_input_tokens": write_count,
+                        "cache_creation_5m_input_tokens": 100,
+                        "cache_creation_1h_input_tokens": 300,
+                    },
+                }
+
+                status, output, error = self.invoke(
+                    "--max-spend", "0.4096", "--max-tokens", "4096",
+                )
+
+                self.client.post_json.assert_called_once()
+                if write_count == 400:
+                    self.assertEqual(status, 0, error)
+                    reply = json.loads(output)
+                    self.assertAlmostEqual(reply["usage"]["billed_total"], 0.0064, places=9)
+                elif status == 0:
+                    # The full-window bound is independent of reported usage.
+                    # The assessment may still be useful, but pricing the
+                    # contradictory breakdown as a measured charge is not.
+                    reply = json.loads(output)
+                    self.assertEqual(reply["cost_upper_bound_usd"], 0.4096)
+                    usage = reply["usage"]
+                    self.assertTrue(usage is None or usage.get("unpriced"),
+                                    "ambiguous cache usage cannot support a priced estimate")
+                else:
+                    self.assertEqual(output, "")
+                    self.assertRegex(error.lower(), r"usage|token|cache|spend")
 
     def test_extended_tier_can_set_a_zero_cache_write_rate(self):
         self.spec["pricing"]["cache_write_1h"] = {"usd": 11}
