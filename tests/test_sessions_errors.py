@@ -80,6 +80,78 @@ class SessionsErrorTests(unittest.TestCase):
             for path in self.store.rglob("*")
         }
 
+    def test_latest_prefers_committed_session_over_newer_temporary_save(self):
+        saved = self._saved()
+        temporary = self.store / "newer.tmp"
+        envelope = saved.to_envelope()
+        envelope.update(id="newer", updated="9999-01-01T00:00:00+00:00")
+        temporary.write_text(json.dumps(envelope), encoding="utf-8")
+        before = self._snapshot()
+        expected = [
+            {
+                "id": saved.id,
+                "command": "code",
+                "updated": saved.updated,
+                "messages": 1,
+                "model": "fixture-model",
+                "pending": 0,
+            }
+        ]
+        # An uncommitted but newer valid envelope must not displace the
+        # last committed session in either discovery or latest selection.
+        with self.subTest(action="ls"):
+            code, out, err = self._run("ls", "--json")
+            self.assertEqual(
+                (code, json.loads(out), err, self._snapshot()),
+                (0, expected, "", before),
+            )
+        with self.subTest(action="send"):
+            result = self._run("send", "latest", "hello")
+            mailbox = self.store / saved.id / "mailbox"
+            messages = [(p.suffix, p.read_bytes()) for p in mailbox.glob("*")]
+            remaining = {
+                name: entry
+                for name, entry in self._snapshot().items()
+                if Path(name).parts[0] != saved.id
+            }
+            self.assertEqual(
+                (result, messages, remaining),
+                (
+                    (
+                        0,
+                        "",
+                        f"queued steering message for session {saved.id} (1 pending)\n",
+                    ),
+                    [(".msg", b"hello")],
+                    before,
+                ),
+            )
+
+    def test_rm_read_only_store_preserves_session_context_archive(self):
+        saved = self._saved()
+        archive = self.store / saved.id / "context_archive"
+        archive.mkdir(parents=True)
+        (archive / "retained.json").write_bytes(
+            b'[{"role":"user","content":"retained"}]'
+        )
+        before = self._snapshot()
+        original_mode = stat.S_IMODE(self.store.stat().st_mode)
+        self.store.chmod(0o555)
+        self.addCleanup(self.store.chmod, original_mode)
+        self.assertFalse(os.access(self.store, os.W_OK), "fixture must deny writes")
+
+        path = self.store / f"{saved.id}.json"
+        denied = PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(path))
+        # Neither the envelope nor archived conversation data can be lost
+        # when deleting the envelope fails at the store directory boundary.
+        self.assertEqual(
+            (self._run("rm", saved.id), self._snapshot()),
+            (
+                (1, "", f"sessions: cannot delete session {saved.id!r}: {denied}\n"),
+                before,
+            ),
+        )
+
     def test_missing_show_send_and_rm_do_not_create_a_store(self):
         expected = {
             "show": f"sessions: no session 'absent' in {self.store}\n",
