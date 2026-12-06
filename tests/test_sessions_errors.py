@@ -4641,6 +4641,53 @@ class SessionsErrorTests(unittest.TestCase):
                     ((2, "", "sessions: empty steering message\n"), repaired),
                 )
 
+    def test_legacy_inline_archive_with_changed_message_is_not_steerable(self):
+        saved = self._saved()
+        path = self.store / f"{saved.id}.json"
+        envelope = saved.to_envelope()
+        envelope["venice_session"] = 2
+        # Version 2 persisted exact messages inline with their metadata.
+        # Retain the old digest while changing just the archived message,
+        # leaving the active transcript and other envelope fields intact.
+        original = {"role": "user", "content": "old archived turn"}
+        entry = ContextArchive._entry("ctx-000001", original)
+        inline = {
+            key: entry[key] for key in ("id", "role", "chars", "sha256", "head", "tail")
+        }
+        inline["message"] = {"role": "user", "content": "new archived turn"}
+        envelope["context_archive"] = [inline]
+        path.write_text(json.dumps(envelope), encoding="utf-8")
+        before = self._snapshot()
+        invalid = (
+            1,
+            "",
+            "sessions: invalid context archive: context_archive entry ctx-000001 has invalid sha256\n",
+        )
+        for args, expected in (
+            (("show", saved.id), invalid),
+            (("ls",), (0, "", EMPTY_STORE)),
+            (("ls", "--json"), (0, "[]\n", "")),
+            (("send", "latest", ""), (1, "", NO_CODE_SESSION)),
+            (("send", saved.id, ""), invalid),
+        ):
+            with self.subTest(args=args):
+                self.assertEqual(
+                    (self._run(*args), self._snapshot()), (expected, before)
+                )
+
+        # Repair only the archived message. This is a valid v2 envelope;
+        # both steering targets resolve and reject empty text, without
+        # rewriting it to the newer disk-backed format.
+        inline["message"] = original
+        path.write_text(json.dumps(envelope), encoding="utf-8")
+        repaired = self._snapshot()
+        for target in (saved.id, "latest"):
+            with self.subTest(target=target, phase="repaired"):
+                self.assertEqual(
+                    (self._run("send", target, ""), self._snapshot()),
+                    ((2, "", "sessions: empty steering message\n"), repaired),
+                )
+
 
 if __name__ == "__main__":
     unittest.main()
