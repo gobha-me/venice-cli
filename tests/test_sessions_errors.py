@@ -1188,6 +1188,48 @@ class SessionsErrorTests(unittest.TestCase):
                     (self._run(*args), self._snapshot()), ((1, "", diagnostic), before)
                 )
 
+    def test_concatenated_session_documents_are_not_a_valid_steering_target(self):
+        saved = self._saved()
+        self._saved(command="chat")
+        path = self.store / f"{saved.id}.json"
+        # A complete envelope followed by another JSON document is still corrupt.
+        # A reader that accepts only the first document would silently steer it.
+        envelope = json.dumps(saved.to_envelope())
+        path.write_text(envelope + "\n{}\n", encoding="utf-8")
+        before = self._snapshot()
+        diagnostic = (
+            f"sessions: invalid session JSON in {path}: "
+            f"Extra data: line 2 column 1 (char {len(envelope) + 1})\n"
+        )
+        invalid = (1, "", diagnostic)
+
+        for args, expected in (
+            (("show", saved.id), invalid),
+            (("send", "latest", "hello"), (1, "", NO_CODE_SESSION)),
+            (("send", saved.id, "hello"), invalid),
+        ):
+            with self.subTest(args=args, check="diagnostic"):
+                self.assertEqual(self._run(*args), expected)
+            with self.subTest(args=args, check="store contents"):
+                self.assertEqual(self._snapshot(), before)
+
+    def test_send_preserves_file_occupying_session_sidecar_path(self):
+        saved = self._saved()
+        sidecar = self.store / saved.id
+        sidecar.write_bytes(b"keep the file occupying the session sidecar")
+        before = self._snapshot()
+        blocked = NotADirectoryError(
+            errno.ENOTDIR, os.strerror(errno.ENOTDIR), str(sidecar / "mailbox")
+        )
+        expected = (1, "", f"sessions: could not queue message: {blocked}\n")
+
+        for target in (saved.id, "latest"):
+            with self.subTest(target=target):
+                self.assertEqual(
+                    (self._run("send", target, "hello"), self._snapshot()),
+                    (expected, before),
+                )
+
 
 if __name__ == "__main__":
     unittest.main()
