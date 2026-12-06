@@ -15,6 +15,7 @@ from unittest import mock
 from tests._venice_fake_server import FakeVenice
 from venice import cli
 from venice.commands import _session as sessions
+from venice.commands._context_archive import ContextArchive
 
 EMPTY_STORE = (
     "no saved sessions yet (start `venice chat` or `venice code`; "
@@ -1774,6 +1775,150 @@ class SessionsErrorTests(unittest.TestCase):
                     ),
                     (expected, {}, 0o555),
                 )
+
+    def test_bom_prefixed_envelope_is_rejected_without_changing_existing_queue(self):
+        saved = self._saved()
+        path = self.store / f"{saved.id}.json"
+        # A text editor may prepend a UTF-8 BOM to an otherwise valid save.
+        # The strict JSON reader must not accept the file for steering when
+        # inspection and discovery classify it as invalid.
+        path.write_bytes(b"\xef\xbb\xbf" + path.read_bytes())
+        mailbox = self.store / saved.id / "mailbox"
+        mailbox.parent.mkdir(mode=0o700)
+        mailbox.mkdir(mode=0o700)
+        queued = mailbox / "20260101T000000.000000-abcdef.msg"
+        queued.write_bytes(b"keep queued")
+        queued.chmod(0o600)
+        before = self._snapshot()
+        invalid = (
+            1,
+            "",
+            (
+                f"sessions: invalid session JSON in {path}: "
+                "Unexpected UTF-8 BOM (decode using utf-8-sig): "
+                "line 1 column 1 (char 0)\n"
+            ),
+        )
+
+        for args, expected in (
+            (("show", saved.id), invalid),
+            (("ls",), (0, "", EMPTY_STORE)),
+            (("ls", "--json"), (0, "[]\n", "")),
+            (("send", "latest", "hello"), (1, "", NO_CODE_SESSION)),
+            (("send", saved.id, "hello"), invalid),
+        ):
+            with self.subTest(args=args, check="diagnostic"):
+                self.assertEqual(self._run(*args), expected)
+            with self.subTest(args=args, check="store contents"):
+                self.assertEqual(self._snapshot(), before)
+
+    def test_rm_reports_read_only_archive_of_saved_session_and_can_retry(self):
+        other = self._saved(command="chat")
+        unrelated = self._snapshot()
+        saved = self._saved()
+        archive = self.store / saved.id / "context_archive"
+        archive.mkdir(parents=True)
+        blob = archive / "retained.json"
+        payload = b'[{"role":"user","content":"retain this archive"}]'
+        blob.write_bytes(payload)
+        original_mode = stat.S_IMODE(archive.stat().st_mode)
+        archive.chmod(0o555)
+        try:
+            self.assertFalse(os.access(archive, os.W_OK))
+            self.assertTrue(os.access(self.store, os.W_OK))
+            denied = PermissionError(errno.EACCES, os.strerror(errno.EACCES), blob.name)
+            # Removing an envelope does not count as removing the session
+            # while its archive survives. Report the I/O failure, and leave
+            # the blocked file and the unrelated session intact for retry.
+            with self.subTest(check="diagnostic"):
+                self.assertEqual(
+                    self._run("rm", saved.id),
+                    (
+                        1,
+                        "",
+                        f"sessions: cannot delete session '{saved.id}': {denied}\n",
+                    ),
+                )
+            with self.subTest(check="blocked archive"):
+                self.assertEqual(blob.read_bytes(), payload)
+                self.assertEqual(stat.S_IMODE(archive.stat().st_mode), 0o555)
+            with self.subTest(check="unrelated session"):
+                name = f"{other.id}.json"
+                self.assertEqual(self._snapshot()[name], unrelated[name])
+        finally:
+            archive.chmod(original_mode)
+
+        self.assertEqual(
+            (self._run("rm", saved.id), self._snapshot()),
+            ((0, "", f"removed session '{saved.id}'.\n"), unrelated),
+        )
+
+    def _saved_with_archive(self):
+        saved = self._saved()
+        archive = ContextArchive()
+        archive.bind(sessions.context_archive_dir(saved.id))
+        archive.commit(
+            archive.stage(
+                [
+                    {"role": "user", "content": "first archived turn"},
+                    {"role": "assistant", "content": "second archived turn"},
+                ]
+            )
+        )
+        saved.context_archive = archive.to_envelope()
+        sessions.save(saved)
+        return saved
+
+    def test_corrupt_second_archive_entry_rejects_inspection_and_steering(self):
+        saved = self._saved_with_archive()
+        path = self.store / f"{saved.id}.json"
+        mailbox = self.store / saved.id / "mailbox"
+        mailbox.mkdir()
+        (mailbox / "20260101T000000.000000-abcdef.msg").write_bytes(b"keep queued")
+
+        # A valid archive prefix and valid live transcript cannot make an
+        # envelope with a malformed later archive entry safe to resume.
+        for field, value in (("bytes", -1), ("chars", True)):
+            envelope = json.loads(json.dumps(saved.to_envelope()))
+            envelope["context_archive"][1][field] = value
+            path.write_text(json.dumps(envelope), encoding="utf-8")
+            before = self._snapshot()
+            invalid = (
+                1,
+                "",
+                f"sessions: invalid context archive: context_archive entry ctx-000002 has invalid {field}\n",
+            )
+            for args, expected in (
+                (("show", saved.id), invalid),
+                (("ls",), (0, "", EMPTY_STORE)),
+                (("ls", "--json"), (0, "[]\n", "")),
+                (("send", "latest", "hello"), (1, "", NO_CODE_SESSION)),
+                (("send", saved.id, "hello"), invalid),
+            ):
+                with self.subTest(field=field, args=args, check="diagnostic"):
+                    self.assertEqual(self._run(*args), expected)
+                with self.subTest(field=field, args=args, check="store contents"):
+                    self.assertEqual(self._snapshot(), before)
+
+    def test_rm_corrupt_archive_session_preserves_unrelated_archive(self):
+        self._saved_with_archive()
+        before = self._snapshot()
+        broken = self._saved_with_archive()
+        path = self.store / f"{broken.id}.json"
+        envelope = broken.to_envelope()
+        envelope["context_archive"][1]["bytes"] = -1
+        path.write_text(json.dumps(envelope), encoding="utf-8")
+
+        # Removal is not a resume: corrupt metadata must not prevent deleting
+        # the requested envelope and all its archived data.
+        self.assertEqual(
+            (self._run("rm", broken.id), self._snapshot()),
+            ((0, "", f"removed session {broken.id!r}.\n"), before),
+        )
+        self.assertEqual(
+            (self._run("rm", broken.id), self._snapshot()),
+            ((1, "", f"sessions: no session named {broken.id!r}\n"), before),
+        )
 
     def test_search_only_store_distinguishes_discovery_from_direct_lookup_and_rm(
         self,
