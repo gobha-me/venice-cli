@@ -4226,6 +4226,41 @@ class SessionsErrorTests(unittest.TestCase):
             ((2, "", "sessions: empty steering message\n"), repaired),
         )
 
+    def test_empty_steer_uses_only_unread_stdin_and_preserves_queue(self):
+        saved = self._saved()
+        mailbox = self.store / saved.id / "mailbox"
+        mailbox.mkdir(parents=True)
+        (mailbox / "20260101T000000.000000-abcdef.msg").write_bytes(
+            b"retain queued steer"
+        )
+        before = self._snapshot()
+
+        # An embedding caller may have already read some of stdin. A stream
+        # at EOF or with only blank lines left is empty, even if the consumed
+        # prefix contains a perfectly valid steering message.
+        for target in (saved.id, "latest"):
+            for remaining in ("", " \t\n"):
+                with self.subTest(target=target, remaining=remaining):
+                    source = io.StringIO("previous input\n" + remaining)
+                    source.readline()
+                    out, err = io.StringIO(), io.StringIO()
+                    with (
+                        contextlib.redirect_stdout(out),
+                        contextlib.redirect_stderr(err),
+                        mock.patch.object(sys, "stdin", source),
+                    ):
+                        code = cli.main(["sessions", "send", target, "-"])
+                    self.assertEqual(
+                        (
+                            code,
+                            out.getvalue(),
+                            err.getvalue(),
+                            source.read(),
+                            self._snapshot(),
+                        ),
+                        (2, "", "sessions: empty steering message\n", "", before),
+                    )
+
 
 if __name__ == "__main__":
     unittest.main()
