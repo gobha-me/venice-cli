@@ -3550,6 +3550,57 @@ class SessionsErrorTests(unittest.TestCase):
             ((0, "", "removed session 'latest'.\n"), before),
         )
 
+    def test_relative_store_override_follows_working_directory(self):
+        saved = self._saved()
+        before = self._snapshot()
+        alternate = self.root / "alternate"
+        alternate.mkdir()
+        alternate_store = alternate / "sessions"
+        alternate_store.mkdir()
+        empty = (2, "", "sessions: empty steering message\n")
+
+        # The same relative override names different stores after chdir.
+        # Neither a previously successful lookup nor a cached absolute
+        # path may make a missing session steerable in the new directory.
+        with mock.patch.dict(os.environ, {"VENICE_SESSIONS_DIR": "sessions"}):
+            os.chdir(self.root)
+            with self.subTest(state="original store"):
+                self.assertEqual(
+                    (self._run("send", saved.id, ""), self._snapshot()), (empty, before)
+                )
+            os.chdir(alternate)
+            for args, expected in (
+                (("ls", "--json"), (0, "[]\n", "")),
+                (
+                    ("show", saved.id),
+                    (1, "", f"sessions: no session {saved.id!r} in sessions\n"),
+                ),
+                (
+                    ("send", saved.id, ""),
+                    (1, "", f"sessions: no session named {saved.id!r}\n"),
+                ),
+                (("send", "latest", "hello"), (1, "", NO_CODE_SESSION)),
+                (
+                    ("rm", saved.id),
+                    (1, "", f"sessions: no session named {saved.id!r}\n"),
+                ),
+            ):
+                with self.subTest(args=args):
+                    self.assertEqual(
+                        (
+                            self._run(*args),
+                            list(alternate_store.iterdir()),
+                            self._snapshot(),
+                        ),
+                        (expected, [], before),
+                    )
+
+            os.chdir(self.root)
+            with self.subTest(state="restored original store"):
+                self.assertEqual(
+                    (self._run("send", "latest", ""), self._snapshot()), (empty, before)
+                )
+
     def test_editor_backups_do_not_resolve_as_saved_sessions(self):
         saved = self._saved()
         path = self.store / f"{saved.id}.json"
