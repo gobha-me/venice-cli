@@ -5,6 +5,7 @@ import io
 import json
 import tempfile
 import unittest
+from decimal import Decimal
 from pathlib import Path
 from unittest import mock
 
@@ -319,7 +320,14 @@ class TestToolFitBudget(unittest.TestCase):
                     self.assertEqual([call.args for call in transport.call_args_list], expected)
                     if allowed:
                         self.assertEqual(status, 0, error)
-                        self.assertEqual(json.loads(output)["final"], "assessment")
+                        reply = json.loads(output, parse_float=Decimal)
+                        self.assertEqual(reply["final"], "assessment")
+                        # At the exact cap, a conservative reported bound and
+                        # the enforced cap must both preserve the exact amount.
+                        # Float rounding must not change either amount in the
+                        # machine-readable spend certification.
+                        self.assertEqual(reply["cost_upper_bound_usd"], Decimal(cap))
+                        self.assertEqual(reply["effective_max_spend_usd"], Decimal(cap))
                     else:
                         self.assertEqual(status, 1, error)
                         self.assertEqual(output, "")

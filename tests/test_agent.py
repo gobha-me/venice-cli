@@ -809,6 +809,42 @@ class TestCostLedger(unittest.TestCase):
         self.assertEqual(ledger.cache_write_tokens, 250)
         self.assertFalse(ledger.cache_write_unreported)
 
+    def test_model_switch_rebinds_one_hour_cache_write_pricing(self):
+        models = [
+            {"id": "long-cache", "model_spec": {"pricing": {
+                "input": {"usd": 3}, "output": {"usd": 15},
+                "cache_write": {"usd": 4}, "cache_write_1h": {"usd": 6},
+            }}},
+            {"id": "standard-cache", "model_spec": {"pricing": {
+                "input": {"usd": 2}, "output": {"usd": 10},
+                "cache_write": {"usd": 3},
+            }}},
+            {"id": "flat-cache", "model_spec": {"pricing": {
+                "input": {"usd": 1}, "output": {"usd": 5},
+            }}},
+        ]
+        usage = {
+            "prompt_tokens": 1000, "completion_tokens": 100,
+            "prompt_tokens_details": {"cache_creation_1h_input_tokens": 250},
+        }
+        ledger = _agent.CostLedger(model_id="long-cache", models=models)
+        # The second and third models have no separate one-hour rate. They
+        # must use their own write/input fallbacks, not retain the first rate.
+        expected = {
+            "long-cache": (750 * 3 + 250 * 6 + 100 * 15) / 1e6,
+            "standard-cache": (750 * 2 + 250 * 3 + 100 * 10) / 1e6,
+            "flat-cache": (1000 * 1 + 100 * 5) / 1e6,
+        }
+        for model_id, cost in expected.items():
+            with self.subTest(model=model_id):
+                ledger.bind_model(model_id)
+                self.assertAlmostEqual(ledger.record(usage), cost)
+                self.assertAlmostEqual(ledger.models[model_id]["total"], cost)
+                self.assertEqual(ledger.models[model_id]["cache_write_tokens"], 250)
+
+        self.assertAlmostEqual(ledger.total, sum(expected.values()))
+        self.assertEqual(ledger.cache_write_tokens, 750)
+
     def test_cache_rates_fall_back_to_input_when_absent(self):
         # No cache_input/cache_write pricing -> cache tokens billed at input rate,
         # so the total matches the flat estimate (fallback keeps math consistent).

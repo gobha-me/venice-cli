@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from decimal import Decimal
 from pathlib import Path
 from unittest import mock
 
@@ -1092,6 +1093,33 @@ class TestToolFitHarness(unittest.TestCase):
                 self.assertEqual(list(self.output.iterdir()), [first])
                 self.assertEqual({file: file.read_bytes() for file in first.rglob("*") if file.is_file()},
                                  original)
+
+    def test_published_report_preserves_exact_catalog_bound_and_caps(self):
+        # The subprocess has already established that this exact quote fits.
+        # Keep the precision in the report consumers read from disk, not only
+        # inside the probe's preflight comparison.
+        cap = "0.2129920000000000032768"
+        run_command = self.run_command
+
+        def exact_reply(command, **kwargs):
+            completed = run_command(command, **kwargs)
+            if Path(command[0]).name == "venice":
+                reply = json.loads(completed.stdout)
+                for key in ("cost_upper_bound_usd", "effective_max_spend_usd"):
+                    # Emit JSON numbers rather than strings (json.dumps cannot
+                    # encode Decimal directly).
+                    reply[key] = cap
+                completed.stdout = json.dumps(reply).replace(json.dumps(cap), cap)
+            return completed
+
+        with mock.patch.object(self, "run_command", side_effect=exact_reply):
+            path, _ = self.read_report("--max-spend", cap)
+
+        report = json.loads((path / "report.json").read_text(encoding="utf-8"),
+                            parse_float=Decimal)
+        for key in ("max_spend_usd", "effective_max_spend_usd", "cost_upper_bound_usd"):
+            with self.subTest(field=key):
+                self.assertEqual(report[key], Decimal(cap))
 
     def test_reported_spend_above_effective_cap_cannot_publish_success(self):
         # The requested cap is $0.25, but a tighter effective cap is $0.22.
