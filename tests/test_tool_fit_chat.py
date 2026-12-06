@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
+from urllib.error import HTTPError
 
 from venice import cli
 from venice.client import VeniceAPIError, VeniceClient
@@ -467,6 +468,39 @@ class TestToolFitChat(unittest.TestCase):
         self.assertIn("read_file", reply["tools_by_command"]["venice code"])
         self.assertNotIn("docs_find", reply["tools"])
 
+    def test_empty_mcp_inventory_does_not_advertise_stale_remote_tools(self):
+        # A successful connection can have no exposed tools. Keep the local
+        # inventory usable, but reject an explicit request for an absent tool.
+        self.attach.return_value = contextlib.nullcontext([])
+
+        rc, out, err = self.run_probe("--mcp", "docs")
+
+        self.assertEqual(rc, 0, err)
+        self.attach.assert_called_once()
+        self.client.post_json.assert_called_once()
+        payload = self.client.post_json.call_args.args[1]
+        reply = json.loads(out)
+        inventory = reply["tools_by_command"]
+        self.assertIn("venice_image", inventory["venice chat --tools"])
+        self.assertIn("read_file", inventory["venice code"])
+        self.assertNotIn("docs_find", reply["tools"])
+        self.assertCountEqual(
+            [row["function"]["name"] for row in payload["tools"]], reply["tools"],
+        )
+        self.assertEqual(payload["tool_choice"], "none")
+
+        self.client.post_json.reset_mock()
+        self.attach.reset_mock()
+        rc, out, err = self.run_probe("--mcp", "docs", "--tool", "docs_find")
+
+        self.attach.assert_called_once()
+        self.client.post_json.assert_not_called()
+        self.assertNotEqual(rc, 0)
+        self.assertEqual(out, "")
+        self.assertIn("unavailable", err)
+        self.assertIn("docs_find", err)
+        self.mcp_invoke.assert_not_called()
+
     def test_unknown_mcp_server_fails_before_attach_or_completion(self):
         rc, out, err = self.run_probe("--mcp", "missing")
 
@@ -756,6 +790,54 @@ class TestToolFitChat(unittest.TestCase):
         self.assertNotEqual(rc, 0)
         self.assertEqual(out, "")
         self.assertIn("one-shot message", err)
+
+    def test_real_client_does_not_retry_failed_paid_probe(self):
+        # Exercise VeniceClient's actual request path, not a post_json mock:
+        # a retry after a timeout or provider error could incur another charge.
+        client = VeniceClient("test-fake-key", base_url="https://venice.example.test")
+        catalog = self.client.get_json.return_value
+        self.build_client.return_value = client
+        model_url = "https://venice.example.test/models?type=text"
+        completion_url = "https://venice.example.test/chat/completions"
+
+        for failure, expected_rc, error_text in (
+            (429, 4, "429"),
+            (503, 5, "503"),
+            ("timeout", 8, "timed out"),
+        ):
+            with self.subTest(failure=failure):
+                def urlopen(request, **kwargs):
+                    if request.get_method() == "GET" and request.full_url == model_url:
+                        response = mock.MagicMock()
+                        response.__enter__.return_value = response
+                        response.status = 200
+                        response.headers = {"Content-Type": "application/json"}
+                        response.read.return_value = json.dumps(catalog).encode("utf-8")
+                        return response
+                    self.assertEqual(request.get_method(), "POST")
+                    self.assertEqual(request.full_url, completion_url)
+                    body = json.loads(request.data)
+                    self.assertEqual(body["tool_choice"], "none")
+                    self.assertEqual(body["max_tokens"], 128)
+                    if failure == "timeout":
+                        raise TimeoutError("simulated timeout")
+                    raise HTTPError(completion_url, failure, "Unavailable",
+                                    {"Content-Type": "application/json", "Retry-After": "0"},
+                                    io.BytesIO(b'{"error":"Unavailable"}'))
+
+                with mock.patch("urllib.request.urlopen", side_effect=urlopen) as transport:
+                    rc, out, err = self.run_probe("--no-mcp")
+
+                self.assertEqual(rc, expected_rc, err)
+                self.assertEqual(out, "")
+                self.assertIn(error_text, err)
+                self.assertEqual(
+                    [(call.args[0].get_method(), call.args[0].full_url)
+                     for call in transport.call_args_list],
+                    [("GET", model_url), ("POST", completion_url)],
+                )
+                self.attach.assert_not_called()
+                self.mcp_invoke.assert_not_called()
 
     def test_provider_error_closes_mcp_and_does_not_retry_the_completion(self):
         connection = mock.Mock()
