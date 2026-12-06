@@ -4564,6 +4564,44 @@ class SessionsErrorTests(unittest.TestCase):
                     ((2, "", "sessions: empty steering message\n"), repaired),
                 )
 
+    def test_overflowing_usage_number_is_not_a_saved_session(self):
+        self.store.mkdir()
+        path = self.store / "broken.json"
+        # JSON permits exponent notation, but the session writer rejects
+        # non-finite numbers. A syntactically valid number that overflows a
+        # Python float on read must not bypass that same persistence contract.
+        payload = (
+            '{"venice_session":3,"command":"code","messages":[],'
+            '"usage":{"total":1e309}}'
+        )
+        path.write_text(payload, encoding="utf-8")
+        before = self._snapshot()
+        diagnostic = (
+            f"sessions: invalid session JSON in {path}: "
+            "non-finite JSON number '1e309' is not permitted\n"
+        )
+        for args, expected in (
+            (("show", "broken"), (1, "", diagnostic)),
+            (("ls", "--json"), (0, "[]\n", "")),
+            (("send", "latest", ""), (1, "", NO_CODE_SESSION)),
+            (("send", "broken", "do not queue"), (1, "", diagnostic)),
+        ):
+            with self.subTest(args=args):
+                self.assertEqual(self._run(*args), expected)
+            with self.subTest(args=args, check="store contents"):
+                self.assertEqual(self._snapshot(), before)
+
+        # A nearby exponent with a finite value is a valid session. Repair
+        # only the number and confirm the empty-message error is reached.
+        path.write_text(payload.replace("1e309", "1e308"), encoding="utf-8")
+        repaired = self._snapshot()
+        for target in ("broken", "latest"):
+            with self.subTest(target=target, phase="repaired"):
+                self.assertEqual(
+                    (self._run("send", target, ""), self._snapshot()),
+                    ((2, "", "sessions: empty steering message\n"), repaired),
+                )
+
 
 if __name__ == "__main__":
     unittest.main()
