@@ -1230,6 +1230,54 @@ class SessionsErrorTests(unittest.TestCase):
                     (expected, before),
                 )
 
+    def test_orphaned_mailbox_does_not_count_as_a_saved_session(self):
+        mailbox = self.store / "orphan" / "mailbox"
+        mailbox.mkdir(parents=True)
+        (mailbox / "20260101T000000.000000-abcdef.msg").write_bytes(b"keep queued")
+        before = self._snapshot()
+
+        for args, expected in (
+            (("ls",), (0, "", EMPTY_STORE)),
+            (("ls", "--json"), (0, "[]\n", "")),
+            (("send", "latest", "hello"), (1, "", NO_CODE_SESSION)),
+        ):
+            with self.subTest(args=args):
+                self.assertEqual(
+                    (self._run(*args), self._snapshot()), (expected, before)
+                )
+
+    def test_rm_reports_read_only_orphan_mailbox_and_can_retry(self):
+        self._saved(command="chat")
+        after_removal = self._snapshot()
+        mailbox = self.store / "orphan" / "mailbox"
+        mailbox.mkdir(parents=True)
+        message = mailbox / "20260101T000000.000000-abcdef.msg"
+        message.write_bytes(b"keep queued until removal succeeds")
+        original_mode = stat.S_IMODE(mailbox.stat().st_mode)
+        mailbox.chmod(0o555)
+        try:
+            self.assertFalse(os.access(mailbox, os.W_OK))
+            self.assertTrue(os.access(self.store, os.W_OK))
+            before = self._snapshot()
+            # rmtree cannot unlink a child of a read-only directory even
+            # when the store root itself is writable.
+            denied = PermissionError(
+                errno.EACCES, os.strerror(errno.EACCES), message.name
+            )
+            diagnostic = f"sessions: cannot delete session 'orphan': {denied}\n"
+            result = self._run("rm", "orphan")
+            with self.subTest(check="diagnostic"):
+                self.assertEqual(result, (1, "", diagnostic))
+            with self.subTest(check="store contents"):
+                self.assertEqual(self._snapshot(), before)
+        finally:
+            mailbox.chmod(original_mode)
+
+        self.assertEqual(
+            (self._run("rm", "orphan"), self._snapshot()),
+            ((0, "", "removed session 'orphan'.\n"), after_removal),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
