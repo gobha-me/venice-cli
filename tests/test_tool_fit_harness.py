@@ -322,6 +322,20 @@ class TestToolFitHarness(unittest.TestCase):
         self.assertNotIn("batch-image-export", [draft["key"] for draft in report["draft_issues"]])
         self.assertFalse((path / "drafts" / "batch-image-export.md").exists())
 
+    def test_normalized_issue_titles_match_exact_capabilities_not_related_work(self):
+        self.issues = [
+            {"title": "ＴＯＯＬ ＧＡＰ: Batch-image EXPORT", "body": None},
+            {"title": "feat: Archive reader", "body": None},
+            {"title": "Enhancement: Project index", "body": None},
+            {"title": "Tool gap: Offline preview rendering speed", "body": None},
+        ]
+
+        path, report = self.read_report()
+
+        self.assertEqual([draft["key"] for draft in report["draft_issues"]], ["offline-preview"])
+        self.assertEqual([file.name for file in (path / "drafts").iterdir()], ["offline-preview.md"])
+        self.assertEqual(report["results"], [{**task, **self.answers[task["id"]]} for task in TASKS])
+
     def test_open_issue_deduplicates_each_gap_it_marks(self):
         self.issues = [{
             "title": "Design archive improvements",
@@ -784,6 +798,38 @@ class TestToolFitHarness(unittest.TestCase):
                 self.assertEqual({file: file.read_bytes() for file in first.rglob("*") if file.is_file()},
                                  original)
 
+    def test_inconsistent_report_spend_limits_do_not_publish_a_successful_run(self):
+        first, _ = self.read_report()
+        original = {file: file.read_bytes() for file in first.rglob("*") if file.is_file()}
+        run_command = self.run_command
+
+        for bound, effective in ((0.23, 0.22), (0.20, 0.26)):
+            with self.subTest(bound=bound, effective=effective):
+                self.commands.clear()
+
+                def inconsistent_reply(command, **kwargs):
+                    completed = run_command(command, **kwargs)
+                    if Path(command[0]).name == "venice":
+                        reply = json.loads(completed.stdout)
+                        reply["cost_upper_bound_usd"] = bound
+                        reply["effective_max_spend_usd"] = effective
+                        completed.stdout = json.dumps(reply)
+                    return completed
+
+                # The run requested $0.25. A quote above the effective cap, or an
+                # effective cap above the requested cap, cannot certify that run.
+                with mock.patch.object(self, "run_command", side_effect=inconsistent_reply):
+                    status, out, err = self.run_harness()
+
+                self.assertEqual([Path(command[0]).name for command, _ in self.commands],
+                                 ["gh", "venice"])
+                self.assertNotEqual(status, 0, "inconsistent spend limits must not report success")
+                self.assertEqual(out, "")
+                self.assertIn("spend", err.lower())
+                self.assertEqual(list(self.output.iterdir()), [first])
+                self.assertEqual({file: file.read_bytes() for file in first.rglob("*") if file.is_file()},
+                                 original)
+
     def test_failed_draft_write_preserves_previously_published_report(self):
         path, _ = self.read_report()
         previous_files = {file: file.read_bytes() for file in path.rglob("*") if file.is_file()}
@@ -866,3 +912,19 @@ class TestToolFitHarness(unittest.TestCase):
         self.assertIn("Completion spend unavailable.",
                       (path / "report.md").read_text(encoding="utf-8"))
         self.assertTrue((path / "drafts" / "archive-reader.md").is_file())
+
+    def test_unpriced_usage_is_distinct_from_reported_zero_spend(self):
+        for unpriced, expected in ((True, "Completion spend unavailable."),
+                                   (False, "Estimated completion spend $0 USD.")):
+            with self.subTest(unpriced=unpriced):
+                self.usage = {"prompt_tokens": 200, "completion_tokens": 50,
+                              "total": 0.0, "unpriced": unpriced}
+
+                path, report = self.read_report()
+
+                self.assertEqual(report["usage"], self.usage)
+                markdown = (path / "report.md").read_text(encoding="utf-8")
+                self.assertIn(expected, markdown)
+                other = ("Estimated completion spend" if unpriced else "Completion spend unavailable.")
+                self.assertNotIn(other, markdown)
+                self.assertTrue((path / "drafts" / "batch-image-export.md").is_file())
