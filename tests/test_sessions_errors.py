@@ -1807,6 +1807,37 @@ class SessionsErrorTests(unittest.TestCase):
                     (self._run(*args), self._snapshot()), ((1, "", diagnostic), before)
                 )
 
+    def test_missing_id_with_surrounding_whitespace_is_not_trimmed(self):
+        saved = self._saved()
+        mailbox = self.store / saved.id / "mailbox"
+        mailbox.mkdir(parents=True)
+        (mailbox / "20260101T000000.000000-abcdef.msg").write_bytes(b"keep queued")
+        before = self._snapshot()
+
+        # A typo in the id is not the same as whitespace in a steering message.
+        # Stripping the id could send to or remove the wrong saved conversation.
+        for missing in (" " + saved.id, saved.id + " ", "\t" + saved.id):
+            for args, diagnostic in (
+                (
+                    ("show", missing),
+                    f"sessions: no session {missing!r} in {self.store}\n",
+                ),
+                (
+                    ("send", missing, "hello"),
+                    f"sessions: no session named {missing!r}\n",
+                ),
+                (("rm", missing), f"sessions: no session named {missing!r}\n"),
+            ):
+                with self.subTest(args=args):
+                    self.assertEqual(
+                        (self._run(*args), self._snapshot()),
+                        ((1, "", diagnostic), before),
+                    )
+        self.assertEqual(
+            (self._run("send", saved.id, " "), self._snapshot()),
+            ((2, "", "sessions: empty steering message\n"), before),
+        )
+
     def test_concatenated_session_documents_are_not_a_valid_steering_target(self):
         saved = self._saved()
         self._saved(command="chat")
@@ -2526,6 +2557,47 @@ class SessionsErrorTests(unittest.TestCase):
                 self.assertEqual(
                     (self._run(*args), self._snapshot()), (expected, before)
                 )
+
+    def test_malformed_unicode_escape_is_not_a_saved_session(self):
+        self.store.mkdir()
+        path = self.store / "broken.json"
+        # A hand-edited Unicode escape is invalid JSON, even when all the
+        # envelope delimiters are intact and the file is valid UTF-8.
+        payload = (
+            r'{"command":"code","messages":[{"role":"user","content":"caf\u00Z9"}]}'
+        )
+        path.write_bytes(payload.encode("utf-8"))
+        before = self._snapshot()
+        diagnostic = (
+            f"sessions: invalid session JSON in {path}: "
+            "Invalid \\uXXXX escape: line 1 column 61 (char 60)\n"
+        )
+        for args, expected in (
+            (("show", "broken"), (1, "", diagnostic)),
+            (("ls",), (0, "", EMPTY_STORE)),
+            (("ls", "--json"), (0, "[]\n", "")),
+            (("send", "latest", "hello"), (1, "", NO_CODE_SESSION)),
+            (("send", "broken", ""), (1, "", diagnostic)),
+        ):
+            with self.subTest(args=args):
+                self.assertEqual(
+                    (self._run(*args), self._snapshot()), (expected, before)
+                )
+
+        # Fixing just the escape makes the same envelope a usable target.
+        # An empty steer must then be rejected as such, not as a missing id.
+        path.write_bytes(payload.replace(r"\u00Z9", r"\u00e9").encode("utf-8"))
+        repaired = self._snapshot()
+        for target in ("broken", "latest"):
+            with self.subTest(target=target):
+                self.assertEqual(
+                    (self._run("send", target, ""), self._snapshot()),
+                    ((2, "", "sessions: empty steering message\n"), repaired),
+                )
+        self.assertEqual(
+            (self._run("rm", "broken"), self._snapshot()),
+            ((0, "", "removed session 'broken'.\n"), {}),
+        )
 
     def test_list_cat_and_remove_aliases_on_empty_store(self):
         self.store.mkdir()
