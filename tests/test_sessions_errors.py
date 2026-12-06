@@ -1775,6 +1775,83 @@ class SessionsErrorTests(unittest.TestCase):
                     (expected, {}, 0o555),
                 )
 
+    def test_bom_prefixed_envelope_is_rejected_without_changing_existing_queue(self):
+        saved = self._saved()
+        path = self.store / f"{saved.id}.json"
+        # A text editor may prepend a UTF-8 BOM to an otherwise valid save.
+        # The strict JSON reader must not accept the file for steering when
+        # inspection and discovery classify it as invalid.
+        path.write_bytes(b"\xef\xbb\xbf" + path.read_bytes())
+        mailbox = self.store / saved.id / "mailbox"
+        mailbox.parent.mkdir(mode=0o700)
+        mailbox.mkdir(mode=0o700)
+        queued = mailbox / "20260101T000000.000000-abcdef.msg"
+        queued.write_bytes(b"keep queued")
+        queued.chmod(0o600)
+        before = self._snapshot()
+        invalid = (
+            1,
+            "",
+            (
+                f"sessions: invalid session JSON in {path}: "
+                "Unexpected UTF-8 BOM (decode using utf-8-sig): "
+                "line 1 column 1 (char 0)\n"
+            ),
+        )
+
+        for args, expected in (
+            (("show", saved.id), invalid),
+            (("ls",), (0, "", EMPTY_STORE)),
+            (("ls", "--json"), (0, "[]\n", "")),
+            (("send", "latest", "hello"), (1, "", NO_CODE_SESSION)),
+            (("send", saved.id, "hello"), invalid),
+        ):
+            with self.subTest(args=args, check="diagnostic"):
+                self.assertEqual(self._run(*args), expected)
+            with self.subTest(args=args, check="store contents"):
+                self.assertEqual(self._snapshot(), before)
+
+    def test_rm_reports_read_only_archive_of_saved_session_and_can_retry(self):
+        other = self._saved(command="chat")
+        unrelated = self._snapshot()
+        saved = self._saved()
+        archive = self.store / saved.id / "context_archive"
+        archive.mkdir(parents=True)
+        blob = archive / "retained.json"
+        payload = b'[{"role":"user","content":"retain this archive"}]'
+        blob.write_bytes(payload)
+        original_mode = stat.S_IMODE(archive.stat().st_mode)
+        archive.chmod(0o555)
+        try:
+            self.assertFalse(os.access(archive, os.W_OK))
+            self.assertTrue(os.access(self.store, os.W_OK))
+            denied = PermissionError(errno.EACCES, os.strerror(errno.EACCES), blob.name)
+            # Removing an envelope does not count as removing the session
+            # while its archive survives. Report the I/O failure, and leave
+            # the blocked file and the unrelated session intact for retry.
+            with self.subTest(check="diagnostic"):
+                self.assertEqual(
+                    self._run("rm", saved.id),
+                    (
+                        1,
+                        "",
+                        f"sessions: cannot delete session '{saved.id}': {denied}\n",
+                    ),
+                )
+            with self.subTest(check="blocked archive"):
+                self.assertEqual(blob.read_bytes(), payload)
+                self.assertEqual(stat.S_IMODE(archive.stat().st_mode), 0o555)
+            with self.subTest(check="unrelated session"):
+                name = f"{other.id}.json"
+                self.assertEqual(self._snapshot()[name], unrelated[name])
+        finally:
+            archive.chmod(original_mode)
+
+        self.assertEqual(
+            (self._run("rm", saved.id), self._snapshot()),
+            ((0, "", f"removed session '{saved.id}'.\n"), unrelated),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
