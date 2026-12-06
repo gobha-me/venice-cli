@@ -1443,6 +1443,56 @@ class SessionsErrorTests(unittest.TestCase):
                 with self.subTest(check="store contents"):
                     self.assertEqual(self._snapshot(), before_send)
 
+    def test_nonfinite_json_constants_are_rejected_by_inspection_and_discovery(self):
+        self.store.mkdir()
+        path = self.store / "broken.json"
+        for constant in ("NaN", "Infinity", "-Infinity"):
+            payload = (
+                '{"command":"code","messages":[],"usage":{"total":' + constant + "}}\n"
+            )
+            path.write_text(payload, encoding="utf-8")
+            before = self._snapshot()
+            diagnostic = (
+                f"sessions: invalid session JSON in {path}: "
+                f"non-finite JSON number {constant!r} is not permitted\n"
+            )
+            for args, expected in (
+                (("show", "broken"), (1, "", diagnostic)),
+                (("ls",), (0, "", EMPTY_STORE)),
+                (("ls", "--json"), (0, "[]\n", "")),
+                (("send", "latest", "hello"), (1, "", NO_CODE_SESSION)),
+            ):
+                with self.subTest(constant=constant, args=args):
+                    self.assertEqual(
+                        (self._run(*args), self._snapshot()), (expected, before)
+                    )
+
+    def test_send_rejects_infinite_usage_without_appending_to_existing_queue(self):
+        for constant in ("Infinity", "-Infinity"):
+            saved = self._saved()
+            path = self.store / f"{saved.id}.json"
+            envelope = saved.to_envelope()
+            envelope["usage"] = {"total": float(constant)}
+            path.write_text(json.dumps(envelope, allow_nan=True), encoding="utf-8")
+            mailbox = self.store / saved.id / "mailbox"
+            mailbox.parent.mkdir(mode=0o700)
+            mailbox.mkdir(mode=0o700)
+            queued = mailbox / "20260101T000000.000000-abcdef.msg"
+            queued.write_bytes(b"keep queued")
+            queued.chmod(0o600)
+            before = self._snapshot()
+            diagnostic = (
+                f"sessions: invalid session JSON in {path}: "
+                f"non-finite JSON number {constant!r} is not permitted\n"
+            )
+            with self.subTest(constant=constant, check="diagnostic"):
+                self.assertEqual(
+                    self._run("send", saved.id, "do not queue this"),
+                    (1, "", diagnostic),
+                )
+            with self.subTest(constant=constant, check="store contents"):
+                self.assertEqual(self._snapshot(), before)
+
 
 if __name__ == "__main__":
     unittest.main()
