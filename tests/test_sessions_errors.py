@@ -1338,6 +1338,54 @@ class SessionsErrorTests(unittest.TestCase):
                 with self.subTest(member=member, args=args, check="store contents"):
                     self.assertEqual(self._snapshot(), before)
 
+    def test_corrupt_recency_metadata_is_not_a_discoverable_session(self):
+        saved = self._saved()
+        path = self.store / f"{saved.id}.json"
+        envelope = saved.to_envelope()
+        # The stored updated timestamp is an ISO-8601 string. A non-string
+        # value must not make an otherwise well-formed envelope steerable.
+        for updated in (123, ["2026-01-01T00:00:00+00:00"]):
+            envelope["updated"] = updated
+            path.write_text(json.dumps(envelope), encoding="utf-8")
+            before = self._snapshot()
+            for args, expected in (
+                (("ls",), (0, "", EMPTY_STORE)),
+                (("ls", "--json"), (0, "[]\n", "")),
+                (("send", "latest", ""), (1, "", NO_CODE_SESSION)),
+            ):
+                with self.subTest(updated=updated, args=args):
+                    self.assertEqual(
+                        (self._run(*args), self._snapshot()), (expected, before)
+                    )
+
+    def test_corrupt_recency_metadata_does_not_hide_valid_code_session(self):
+        saved = self._saved()
+        envelope = saved.to_envelope()
+        envelope.update(id="broken", updated=123)
+        (self.store / "broken.json").write_text(json.dumps(envelope), encoding="utf-8")
+        before = self._snapshot()
+        expected_listing = [
+            {
+                "id": saved.id,
+                "command": "code",
+                "updated": saved.updated,
+                "messages": 1,
+                "model": "fixture-model",
+                "pending": 0,
+            }
+        ]
+        # Discovery must skip the corrupt timestamp rather than attempting to
+        # compare it with the legitimate ISO timestamp while sorting sessions.
+        with self.subTest(action="ls"):
+            code, out, err = self._run("ls", "--json")
+            self.assertEqual((code, json.loads(out), err), (0, expected_listing, ""))
+            self.assertEqual(self._snapshot(), before)
+        with self.subTest(action="send"):
+            self.assertEqual(
+                (self._run("send", "latest", ""), self._snapshot()),
+                ((2, "", "sessions: empty steering message\n"), before),
+            )
+
     def test_corrupt_transcript_after_valid_turn_is_not_a_saved_session(self):
         saved = self._saved(command="chat")
         broken = self._saved()
