@@ -3163,6 +3163,64 @@ class SessionsErrorTests(unittest.TestCase):
             ((0, "", f"removed session '{saved.id}'.\n"), remaining),
         )
 
+    def test_send_can_retry_after_mailbox_path_collision_is_repaired(self):
+        other = self._saved(command="chat")
+        saved = self._saved()
+        mailbox = self.store / saved.id / "mailbox"
+        mailbox.parent.mkdir(mode=0o700)
+        payload = b"keep this unrelated file"
+        mailbox.write_bytes(payload)
+        blocked = self._snapshot()
+        collision = FileExistsError(
+            errno.EEXIST, os.strerror(errno.EEXIST), str(mailbox)
+        )
+
+        # A failed write is not a queued message. Even with a valid target,
+        # neither a collision nor an empty retry may change the store.
+        self.assertEqual(
+            (self._run("send", "latest", "failed message"), self._snapshot()),
+            ((1, "", f"sessions: could not queue message: {collision}\n"), blocked),
+        )
+        self.assertEqual(
+            (self._run("send", "latest", "-", stdin=" \t\n"), self._snapshot()),
+            ((2, "", "sessions: empty steering message\n"), blocked),
+        )
+        backup = mailbox.with_name("mailbox.backup")
+        mailbox.rename(backup)
+        repaired = self._snapshot()
+
+        # Once the operator moves the blocking file aside, an empty message
+        # must still not create the mailbox. A valid retry queues only its own
+        # text, not the failed request, and leaves the backup untouched.
+        self.assertEqual(
+            (self._run("send", saved.id, ""), self._snapshot()),
+            ((2, "", "sessions: empty steering message\n"), repaired),
+        )
+        result = self._run("send", "latest", "-", stdin="  retry message\n")
+        messages = [(path.suffix, path.read_bytes()) for path in mailbox.iterdir()]
+        mailbox_prefix = f"{saved.id}/mailbox"
+        remaining = {
+            name: entry
+            for name, entry in self._snapshot().items()
+            if name != mailbox_prefix and not name.startswith(mailbox_prefix + "/")
+        }
+        self.assertEqual(
+            (result, messages, remaining),
+            (
+                (
+                    0,
+                    "",
+                    f"queued steering message for session {saved.id} (1 pending)\n",
+                ),
+                [(".msg", b"retry message")],
+                repaired,
+            ),
+        )
+        code, out, err = self._run("ls", "--json")
+        pending = {row["id"]: row["pending"] for row in json.loads(out)}
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(pending, {saved.id: 1, other.id: 0})
+
 
 if __name__ == "__main__":
     unittest.main()
