@@ -4153,6 +4153,46 @@ class SessionsErrorTests(unittest.TestCase):
                     (expected, {}),
                 )
 
+    def test_non_json_whitespace_does_not_make_corrupt_session_discoverable(self):
+        saved = self._saved()
+        path = self.store / f"{saved.id}.json"
+        envelope = json.dumps(saved.to_envelope())
+        # Only space, tab, CR and LF count as whitespace outside a JSON
+        # document. A nonbreaking space is not valid JSON padding even
+        # though Python's str.strip() would remove it.
+        for payload, detail in (
+            ("\u00a0" + envelope, "Expecting value: line 1 column 1 (char 0)"),
+            (
+                envelope + "\u00a0",
+                f"Extra data: line 1 column {len(envelope) + 1} (char {len(envelope)})",
+            ),
+        ):
+            path.write_text(payload, encoding="utf-8")
+            before = self._snapshot()
+            for args, expected in (
+                (
+                    ("show", saved.id),
+                    (1, "", f"sessions: invalid session JSON in {path}: {detail}\n"),
+                ),
+                (("ls",), (0, "", EMPTY_STORE)),
+                (("ls", "--json"), (0, "[]\n", "")),
+                (("send", "latest", "hello"), (1, "", NO_CODE_SESSION)),
+            ):
+                with self.subTest(detail=detail, args=args):
+                    self.assertEqual(
+                        (self._run(*args), self._snapshot()), (expected, before)
+                    )
+
+        # Replacing the damaged padding with legal whitespace makes the
+        # same saved code session discoverable, without accepting an empty
+        # steering message or touching the on-disk envelope.
+        path.write_text(" \t\n" + envelope + "\r\n", encoding="utf-8")
+        repaired = self._snapshot()
+        self.assertEqual(
+            (self._run("send", "latest", ""), self._snapshot()),
+            ((2, "", "sessions: empty steering message\n"), repaired),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
