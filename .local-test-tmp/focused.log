@@ -1,0 +1,847 @@
+.EFFFFF............F.FFF........FF....FFFFFFFFFF..........FFFFFFFFFFFFFFFFFFFF.....FFFFFFFF.E.....
+======================================================================
+ERROR: test_corrupt_session_with_a_non_string_message_role (tests.test_sessions_errors.SessionsErrorTests.test_corrupt_session_with_a_non_string_message_role) (args=('show', 'broken'), check='diagnostic')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/scratch/codex-burn/d0-ramp-b-20261127/item.kNcb/t/repo/tests/test_sessions_errors.py", line 741, in test_corrupt_session_with_a_non_string_message_role
+    self.assertEqual(self._run(*args), expected)
+                     ^^^^^^^^^^^^^^^^
+  File "/scratch/codex-burn/d0-ramp-b-20261127/item.kNcb/t/repo/tests/test_sessions_errors.py", line 60, in _run
+    code = cli.main(["sessions", *args])
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/scratch/codex-burn/d0-ramp-b-20261127/item.kNcb/t/repo/src/venice/cli.py", line 30, in main
+    code = int(handler(args) or 0)
+               ^^^^^^^^^^^^^
+  File "/scratch/codex-burn/d0-ramp-b-20261127/item.kNcb/t/repo/src/venice/commands/sessions.py", line 171, in _run_show
+    roles[role] = roles.get(role, 0) + 1
+                  ^^^^^^^^^^^^^^^^^^
+TypeError: unhashable type: 'list'
+
+======================================================================
+ERROR: test_show_invalid_utf8_reports_corrupt_json_and_preserves_bytes (tests.test_sessions_errors.SessionsErrorTests.test_show_invalid_utf8_reports_corrupt_json_and_preserves_bytes) (check='diagnostic')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/scratch/codex-burn/d0-ramp-b-20261127/item.kNcb/t/repo/tests/test_sessions_errors.py", line 371, in test_show_invalid_utf8_reports_corrupt_json_and_preserves_bytes
+    self.assertEqual(self._run("show", "broken"), (1, "", message))
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/scratch/codex-burn/d0-ramp-b-20261127/item.kNcb/t/repo/tests/test_sessions_errors.py", line 60, in _run
+    code = cli.main(["sessions", *args])
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/scratch/codex-burn/d0-ramp-b-20261127/item.kNcb/t/repo/src/venice/cli.py", line 30, in main
+    code = int(handler(args) or 0)
+               ^^^^^^^^^^^^^
+  File "/scratch/codex-burn/d0-ramp-b-20261127/item.kNcb/t/repo/src/venice/commands/sessions.py", line 114, in _run_show
+    sess = _session.load(args.id, "chat")
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/scratch/codex-burn/d0-ramp-b-20261127/item.kNcb/t/repo/src/venice/commands/_session.py", line 273, in load
+    data = _read_json(str(path))
+           ^^^^^^^^^^^^^^^^^^^^^
+  File "/scratch/codex-burn/d0-ramp-b-20261127/item.kNcb/t/repo/src/venice/commands/_session.py", line 204, in _read_json
+    raw = Path(path).read_text(encoding="utf-8")
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/pathlib.py", line 1030, in read_text
+    return f.read()
+           ^^^^^^^^
+  File "<frozen codecs>", line 322, in decode
+UnicodeDecodeError: 'utf-8' codec can't decode byte 0xff in position 0: invalid start byte
+
+======================================================================
+FAIL: test_corrupt_session_with_a_non_string_message_role (tests.test_sessions_errors.SessionsErrorTests.test_corrupt_session_with_a_non_string_message_role) (args=('ls', '--json'), check='diagnostic')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/scratch/codex-burn/d0-ramp-b-20261127/item.kNcb/t/repo/tests/test_sessions_errors.py", line 741, in test_corrupt_session_with_a_non_string_message_role
+    self.assertEqual(self._run(*args), expected)
+AssertionError: Tuples differ: (0, '[\n  {\n    "id": "broken",\n    "command"[130 chars], '') != (0, '[]\n', '')
+
+First differing element 1:
+'[\n  {\n    "id": "broken",\n    "command"[125 chars]n]\n'
+'[]\n'
+
++ (0, '[]\n', '')
+- (0,
+-  '[\n'
+-  '  {\n'
+-  '    "id": "broken",\n'
+-  '    "command": "code",\n'
+-  '    "updated": "2026-12-06T01:31:31.955646+00:00",\n'
+-  '    "messages": 1,\n'
+-  '    "model": null,\n'
+-  '    "pending": 0\n'
+-  '  }\n'
+-  ']\n',
+-  '')
+
+======================================================================
+FAIL: test_corrupt_session_with_a_non_string_message_role (tests.test_sessions_errors.SessionsErrorTests.test_corrupt_session_with_a_non_string_message_role) (args=('send', 'latest', 'hello'), check='diagnostic')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/scratch/codex-burn/d0-ramp-b-20261127/item.kNcb/t/repo/tests/test_sessions_errors.py", line 741, in test_corrupt_session_with_a_non_string_message_role
+    self.assertEqual(self._run(*args), expected)
+AssertionError: Tuples differ: (0, '', 'queued steering message for session broken (1 pending)\n') != (1, '', 'sessions: no code session to steer (start `venice code`).\n')
+
+First differing element 0:
+0
+1
+
+- (0, '', 'queued steering message for session broken (1 pending)\n')
++ (1, '', 'sessions: no code session to steer (start `venice code`).\n')
+
+======================================================================
+FAIL: test_corrupt_session_with_a_non_string_message_role (tests.test_sessions_errors.SessionsErrorTests.test_corrupt_session_with_a_non_string_message_role) (args=('send', 'latest', 'hello'), check='store contents')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/scratch/codex-burn/d0-ramp-b-20261127/item.kNcb/t/repo/tests/test_sessions_errors.py", line 743, in test_corrupt_session_with_a_non_string_message_role
+    self.assertEqual(self._snapshot(), before)
+AssertionError: {'bro[86 chars]}]}'), 'broken': (448, None), 'broken/mailbox'[78 chars]lo')} != {'bro[86 chars]}]}')}
+- {'broken': (448, None),
+-  'broken.json': (436,
+? ^
+
++ {'broken.json': (436,
+? ^
+
+                   b'{"command": "code", "messages": [{"role": ["user"], "content'
+-                  b'": "hi"}]}'),
+?                                ^
+
++                  b'": "hi"}]}')}
+?                                ^
+
+-  'broken/mailbox': (448, None),
+-  'broken/mailbox/20261206T013131.963392-8ab7da.msg': (384, b'hello')}
+
+======================================================================
+FAIL: test_corrupt_session_with_a_non_string_message_role (tests.test_sessions_errors.SessionsErrorTests.test_corrupt_session_with_a_non_string_message_role) (args=('send', 'broken', 'hello'), check='diagnostic')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/scratch/codex-burn/d0-ramp-b-20261127/item.kNcb/t/repo/tests/test_sessions_errors.py", line 741, in test_corrupt_session_with_a_non_string_message_role
+    self.assertEqual(self._run(*args), expected)
+AssertionError: Tuples differ: (0, '', 'queued steering message for session broken (2 pending)\n') != (1, '', 'sessions: transcript must be a JSON list of message objects\n')
+
+First differing element 0:
+0
+1
+
+- (0, '', 'queued steering message for session broken (2 pending)\n')
++ (1, '', 'sessions: transcript must be a JSON list of message objects\n')
+
+======================================================================
+FAIL: test_corrupt_session_with_a_non_string_message_role (tests.test_sessions_errors.SessionsErrorTests.test_corrupt_session_with_a_non_string_message_role) (args=('send', 'broken', 'hello'), check='store contents')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/scratch/codex-burn/d0-ramp-b-20261127/item.kNcb/t/repo/tests/test_sessions_errors.py", line 743, in test_corrupt_session_with_a_non_string_message_role
+    self.assertEqual(self._snapshot(), before)
+AssertionError: {'bro[175 chars]131.974005-ed7270.msg': (384, b'hello'), 'brok[58 chars]lo')} != {'bro[175 chars]131.963392-8ab7da.msg': (384, b'hello')}
+  {'broken': (448, None),
+   'broken.json': (436,
+                   b'{"command": "code", "messages": [{"role": ["user"], "content'
+                   b'": "hi"}]}'),
+   'broken/mailbox': (448, None),
+-  'broken/mailbox/20261206T013131.963392-8ab7da.msg': (384, b'hello'),
+?                                                                     ^
+
++  'broken/mailbox/20261206T013131.963392-8ab7da.msg': (384, b'hello')}
+?                                                                     ^
+
+-  'broken/mailbox/20261206T013131.974005-ed7270.msg': (384, b'hello')}
+
+======================================================================
+FAIL: test_invalid_context_archive_is_reported_or_skipped_without_writes (tests.test_sessions_errors.SessionsErrorTests.test_invalid_context_archive_is_reported_or_skipped_without_writes) (args=('send', '20261206T013132-edbc4c', 'do not queue this'))
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/scratch/codex-burn/d0-ramp-b-20261127/item.kNcb/t/repo/tests/test_sessions_errors.py", line 765, in test_invalid_context_archive_is_reported_or_skipped_without_writes
+    self.assertEqual(
+AssertionError: Tuples differ: ((0, '', 'queued steering message for sessi[730 chars]s')}) != ((1, '', 'sessions: invalid context archive[547 chars]}')})
+
+First differing element 0:
+(0, '', 'queued steering message for sessi[36 chars])\n')
+(1, '', 'sessions: invalid context archive[36 chars]t\n')
+
+Diff is 2021 characters long. Set self.maxDiff to None to see it.
+
+======================================================================
+FAIL: test_invalid_protected_system_message_count_rejects_session (tests.test_sessions_errors.SessionsErrorTests.test_invalid_protected_system_message_count_rejects_session) (count=-1, args=('send', '20261206T013132-11bf32', 'hello'))
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/scratch/codex-burn/d0-ramp-b-20261127/item.kNcb/t/repo/tests/test_sessions_errors.py", line 831, in test_invalid_protected_system_message_count_rejects_session
+    self.assertEqual(
+AssertionError: Tuples differ: ((0, '', 'queued steering message for sessi[839 chars]d')}) != ((1, '', 'sessions: protected_system_messag[730 chars]d')})
+
+First differing element 0:
+(0, '', 'queued steering message for sessi[36 chars])\n')
+(1, '', 'sessions: protected_system_messages is invalid\n')
+
+Diff is 2378 characters long. Set self.maxDiff to None to see it.
+
+======================================================================
+FAIL: test_invalid_protected_system_message_count_rejects_session (tests.test_sessions_errors.SessionsErrorTests.test_invalid_protected_system_message_count_rejects_session) (count=2, args=('send', '20261206T013132-11bf32', 'hello'))
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/scratch/codex-burn/d0-ramp-b-20261127/item.kNcb/t/repo/tests/test_sessions_errors.py", line 831, in test_invalid_protected_system_message_count_rejects_session
+    self.assertEqual(
+AssertionError: Tuples differ: ((0, '', 'queued steering message for sessi[923 chars]d')}) != ((1, '', 'sessions: protected_system_messag[814 chars]d')})
+
+First differing element 0:
+(0, '', 'queued steering message for sessi[36 chars])\n')
+(1, '', 'sessions: protected_system_messages is invalid\n')
+
+Diff is 2112 characters long. Set self.maxDiff to None to see it.
+
+======================================================================
+FAIL: test_invalid_protected_system_message_count_rejects_session (tests.test_sessions_errors.SessionsErrorTests.test_invalid_protected_system_message_count_rejects_session) (count=True, args=('send', '20261206T013132-11bf32', 'hello'))
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/scratch/codex-burn/d0-ramp-b-20261127/item.kNcb/t/repo/tests/test_sessions_errors.py", line 831, in test_invalid_protected_system_message_count_rejects_session
+    self.assertEqual(
+AssertionError: Tuples differ: ((0, '', 'queued steering message for sessi[1011 chars]d')}) != ((1, '', 'sessions: protected_system_messag[902 chars]d')})
+
+First differing element 0:
+(0, '', 'queued steering message for sessi[36 chars])\n')
+(1, '', 'sessions: protected_system_messages is invalid\n')
+
+Diff is 2354 characters long. Set self.maxDiff to None to see it.
+
+======================================================================
+FAIL: test_rm_read_only_store_does_not_claim_orphaned_mailbox_was_removed (tests.test_sessions_errors.SessionsErrorTests.test_rm_read_only_store_does_not_claim_orphaned_mailbox_was_removed) (check='diagnostic')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/scratch/codex-burn/d0-ramp-b-20261127/item.kNcb/t/repo/tests/test_sessions_errors.py", line 457, in test_rm_read_only_store_does_not_claim_orphaned_mailbox_was_removed
+    self.assertEqual(
+AssertionError: Tuples differ: (0, '', "removed session 'orphan'.\n") != (1, '', "sessions: cannot delete session '[139 chars]'\n")
+
+First differing element 0:
+0
+1
+
+- (0, '', "removed session 'orphan'.\n")
++ (1,
++  '',
++  "sessions: cannot delete session 'orphan': [Errno 13] Permission denied: "
++  "'/scratch/codex-burn/d0-ramp-b-20261127/item.kNcb/t/repo/.local-test-tmp/tmpsfzqqv_6/sessions/orphan'\n")
+
+======================================================================
+FAIL: test_rm_read_only_store_does_not_claim_orphaned_mailbox_was_removed (tests.test_sessions_errors.SessionsErrorTests.test_rm_read_only_store_does_not_claim_orphaned_mailbox_was_removed) (check='store contents')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/scratch/codex-burn/d0-ramp-b-20261127/item.kNcb/t/repo/tests/test_sessions_errors.py", line 461, in test_rm_read_only_store_does_not_claim_orphaned_mailbox_was_removed
+    self.assertEqual(self._snapshot(), before)
+AssertionError: {'orp[13 chars]None)} != {'orp[13 chars]None), 'orphan/mailbox': (1533, None), 'orphan[67 chars]ed')}
+- {'orphan': (1533, None)}
+?                        ^
+
++ {'orphan': (1533, None),
+?                        ^
+
++  'orphan/mailbox': (1533, None),
++  'orphan/mailbox/20260101T000000.000000-abcdef.msg': (436, b'keep this queued')}
+
+======================================================================
+FAIL: test_send_by_id_rejects_corrupt_json_without_creating_a_mailbox (tests.test_sessions_errors.SessionsErrorTests.test_send_by_id_rejects_corrupt_json_without_creating_a_mailbox) (check='diagnostic')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/scratch/codex-burn/d0-ramp-b-20261127/item.kNcb/t/repo/tests/test_sessions_errors.py", line 305, in test_send_by_id_rejects_corrupt_json_without_creating_a_mailbox
+    self.assertEqual(result, (1, "", message))
+AssertionError: Tuples differ: (0, '', 'queued steering message for sessi[20 chars])\n') != (1, '', 'sessions: invalid session JSON in[149 chars])\n')
+
+First differing element 0:
+0
+1
+
+- (0, '', 'queued steering message for session broken (1 pending)\n')
++ (1,
++  '',
++  'sessions: invalid session JSON in '
++  '/scratch/codex-burn/d0-ramp-b-20261127/item.kNcb/t/repo/.local-test-tmp/tmp4j4jqrf2/sessions/broken.json: '
++  'Expecting value: line 1 column 13 (char 12)\n')
+
+======================================================================
+FAIL: test_send_by_id_rejects_corrupt_json_without_creating_a_mailbox (tests.test_sessions_errors.SessionsErrorTests.test_send_by_id_rejects_corrupt_json_without_creating_a_mailbox) (check='store contents')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/scratch/codex-burn/d0-ramp-b-20261127/item.kNcb/t/repo/tests/test_sessions_errors.py", line 307, in test_send_by_id_rejects_corrupt_json_without_creating_a_mailbox
+    self.assertEqual(self._snapshot(), before)
+AssertionError: {'202[607 chars]s":'), 'broken': (448, None), 'broken/mailbox'[78 chars]lo')} != {'202[607 chars]s":')}
+Diff is 1387 characters long. Set self.maxDiff to None to see it.
+
+======================================================================
+FAIL: test_send_by_id_rejects_invalid_utf8_and_preserves_queue (tests.test_sessions_errors.SessionsErrorTests.test_send_by_id_rejects_invalid_utf8_and_preserves_queue) (check='diagnostic')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/scratch/codex-burn/d0-ramp-b-20261127/item.kNcb/t/repo/tests/test_sessions_errors.py", line 702, in test_send_by_id_rejects_invalid_utf8_and_preserves_queue
+    self.assertEqual(result, (1, "", diagnostic))
+AssertionError: Tuples differ: (0, '', 'queued steering message for sessi[36 chars])\n') != (1, '', "sessions: invalid session JSON in[192 chars]e\n")
+
+First differing element 0:
+0
+1
+
+- (0,
++ (1,
+   '',
+-  'queued steering message for session 20261206T013132-491a5d (2 pending)\n')
++  'sessions: invalid session JSON in '
++  '/scratch/codex-burn/d0-ramp-b-20261127/item.kNcb/t/repo/.local-test-tmp/tmp8qhfm1p4/sessions/20261206T013132-491a5d.json: '
++  "'utf-8' codec can't decode byte 0xff in position 0: invalid start byte\n")
+
+======================================================================
+FAIL: test_send_by_id_rejects_invalid_utf8_and_preserves_queue (tests.test_sessions_errors.SessionsErrorTests.test_send_by_id_rejects_invalid_utf8_and_preserves_queue) (check='store contents')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/scratch/codex-burn/d0-ramp-b-20261127/item.kNcb/t/repo/tests/test_sessions_errors.py", line 704, in test_send_by_id_rejects_invalid_utf8_and_preserves_queue
+    self.assertEqual(self._snapshot(), before)
+AssertionError: {'202[18 chars]d': (448, None), '20261206T013132-491a5d.json'[252 chars]is')} != {'202[18 chars]d': (509, None), '20261206T013132-491a5d.json'[155 chars]ed')}
+Diff is 1437 characters long. Set self.maxDiff to None to see it.
+
+======================================================================
+FAIL: test_send_by_id_rejects_nonfinite_session_json_and_preserves_queue (tests.test_sessions_errors.SessionsErrorTests.test_send_by_id_rejects_nonfinite_session_json_and_preserves_queue) (check='diagnostic')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/scratch/codex-burn/d0-ramp-b-20261127/item.kNcb/t/repo/tests/test_sessions_errors.py", line 623, in test_send_by_id_rejects_nonfinite_session_json_and_preserves_queue
+    self.assertEqual(result, (1, "", diagnostic))
+AssertionError: Tuples differ: (0, '', 'queued steering message for sessi[36 chars])\n') != (1, '', "sessions: invalid session JSON in[167 chars]d\n")
+
+First differing element 0:
+0
+1
+
+- (0,
++ (1,
+   '',
+-  'queued steering message for session 20261206T013132-151415 (2 pending)\n')
++  'sessions: invalid session JSON in '
++  '/scratch/codex-burn/d0-ramp-b-20261127/item.kNcb/t/repo/.local-test-tmp/tmpnfys0la_/sessions/20261206T013132-151415.json: '
++  "non-finite JSON number 'NaN' is not permitted\n")
+
+======================================================================
+FAIL: test_send_by_id_rejects_nonfinite_session_json_and_preserves_queue (tests.test_sessions_errors.SessionsErrorTests.test_send_by_id_rejects_nonfinite_session_json_and_preserves_queue) (check='store contents')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/scratch/codex-burn/d0-ramp-b-20261127/item.kNcb/t/repo/tests/test_sessions_errors.py", line 625, in test_send_by_id_rejects_nonfinite_session_json_and_preserves_queue
+    self.assertEqual(self._snapshot(), before)
+AssertionError: {'202[618 chars]/20261206T013132.615535-d66c5e.msg': (384, b'd[110 chars]ed')} != {'202[618 chars]/20260101T000000.000000-abcdef.msg': (436, b'k[13 chars]ed')}
+Diff is 2072 characters long. Set self.maxDiff to None to see it.
+
+======================================================================
+FAIL: test_send_by_id_rejects_valid_json_with_invalid_session_shape (tests.test_sessions_errors.SessionsErrorTests.test_send_by_id_rejects_valid_json_with_invalid_session_shape) (session_id='array')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/scratch/codex-burn/d0-ramp-b-20261127/item.kNcb/t/repo/tests/test_sessions_errors.py", line 558, in test_send_by_id_rejects_valid_json_with_invalid_session_shape
+    self.assertEqual(
+AssertionError: Tuples differ: ((0, '', 'queued steering message for sessi[170 chars]o')}) != ((1, '', "sessions: session 'array' is malf[58 chars]]')})
+
+First differing element 0:
+(0, '', 'queued steering message for session array (1 pending)\n')
+(1, '', "sessions: session 'array' is malformed (expected an envelope)\n")
+
++ ((1, '', "sessions: session 'array' is malformed (expected an envelope)\n"),
+- ((0, '', 'queued steering message for session array (1 pending)\n'),
+-  {'array': (448, None),
+-   'array.json': (436, b'[]'),
+?  ^                          ^
+
++  {'array.json': (436, b'[]')})
+?  ^                          ^^
+
+-   'array/mailbox': (448, None),
+-   'array/mailbox/20261206T013132.633373-aef56a.msg': (384, b'hello')})
+
+======================================================================
+FAIL: test_send_by_id_rejects_valid_json_with_invalid_session_shape (tests.test_sessions_errors.SessionsErrorTests.test_send_by_id_rejects_valid_json_with_invalid_session_shape) (session_id='missing-role')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/scratch/codex-burn/d0-ramp-b-20261127/item.kNcb/t/repo/tests/test_sessions_errors.py", line 558, in test_send_by_id_rejects_valid_json_with_invalid_session_shape
+    self.assertEqual(
+AssertionError: Tuples differ: ((0, '', 'queued steering message for sessi[404 chars]o')}) != ((1, '', 'sessions: transcript must be a JS[262 chars]o')})
+
+First differing element 0:
+(0, '', 'queued steering message for session missing-role (1 pending)\n')
+(1, '', 'sessions: transcript must be a JSON list of message objects\n')
+
+Diff is 722 characters long. Set self.maxDiff to None to see it.
+
+======================================================================
+FAIL: test_send_by_id_reports_unreadable_session_without_creating_a_mailbox (tests.test_sessions_errors.SessionsErrorTests.test_send_by_id_reports_unreadable_session_without_creating_a_mailbox) (check='diagnostic')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/scratch/codex-burn/d0-ramp-b-20261127/item.kNcb/t/repo/tests/test_sessions_errors.py", line 641, in test_send_by_id_reports_unreadable_session_without_creating_a_mailbox
+    self.assertEqual(
+AssertionError: Tuples differ: (0, '', 'queued steering message for sessi[36 chars])\n') != (1, '', "sessions: cannot read session /sc[270 chars]'\n")
+
+First differing element 0:
+0
+1
+
+- (0,
++ (1,
+   '',
+-  'queued steering message for session 20261206T013132-089430 (1 pending)\n')
++  'sessions: cannot read session '
++  '/scratch/codex-burn/d0-ramp-b-20261127/item.kNcb/t/repo/.local-test-tmp/tmp4_w8y4i3/sessions/20261206T013132-089430.json: '
++  '[Errno 13] Permission denied: '
++  "'/scratch/codex-burn/d0-ramp-b-20261127/item.kNcb/t/repo/.local-test-tmp/tmp4_w8y4i3/sessions/20261206T013132-089430.json'\n")
+
+======================================================================
+FAIL: test_send_by_id_reports_unreadable_session_without_creating_a_mailbox (tests.test_sessions_errors.SessionsErrorTests.test_send_by_id_reports_unreadable_session_without_creating_a_mailbox) (check='store contents')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/scratch/codex-burn/d0-ramp-b-20261127/item.kNcb/t/repo/tests/test_sessions_errors.py", line 645, in test_send_by_id_reports_unreadable_session_without_creating_a_mailbox
+    self.assertEqual(self._snapshot(), before)
+AssertionError: {'202[14 chars]89430': (448, None), '20261206T013132-089430.j[692 chars]is')} != {'202[14 chars]89430.json': (384, b'{\n  "venice_session": 3,[509 chars]\n')}
+Diff is 1857 characters long. Set self.maxDiff to None to see it.
+
+======================================================================
+FAIL: test_send_never_queues_for_sessions_with_non_list_message_containers (tests.test_sessions_errors.SessionsErrorTests.test_send_never_queues_for_sessions_with_non_list_message_containers) (messages={'role': 'user'}, target='20261206T013132-a4ec82', check='diagnostic')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/scratch/codex-burn/d0-ramp-b-20261127/item.kNcb/t/repo/tests/test_sessions_errors.py", line 1020, in test_send_never_queues_for_sessions_with_non_list_message_containers
+    self.assertEqual(result, expected)
+AssertionError: Tuples differ: (0, '', 'queued steering message for sessi[36 chars])\n') != (1, '', 'sessions: transcript must be a JS[25 chars]s\n')
+
+First differing element 0:
+0
+1
+
++ (1, '', 'sessions: transcript must be a JSON list of message objects\n')
+- (0,
+-  '',
+-  'queued steering message for session 20261206T013132-a4ec82 (1 pending)\n')
+
+======================================================================
+FAIL: test_send_never_queues_for_sessions_with_non_list_message_containers (tests.test_sessions_errors.SessionsErrorTests.test_send_never_queues_for_sessions_with_non_list_message_containers) (messages={'role': 'user'}, target='20261206T013132-a4ec82', check='store contents')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/scratch/codex-burn/d0-ramp-b-20261127/item.kNcb/t/repo/tests/test_sessions_errors.py", line 1024, in test_send_never_queues_for_sessions_with_non_list_message_containers
+    self.assertEqual(self._snapshot(), before)
+AssertionError: {'202[1022 chars] 0}'), '20261206T013132-a4ec82': (448, None), [138 chars]is')} != {'202[1022 chars] 0}')}
+Diff is 2470 characters long. Set self.maxDiff to None to see it.
+
+======================================================================
+FAIL: test_send_never_queues_for_sessions_with_non_list_message_containers (tests.test_sessions_errors.SessionsErrorTests.test_send_never_queues_for_sessions_with_non_list_message_containers) (messages={}, target='20261206T013132-a4ec82', check='diagnostic')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/scratch/codex-burn/d0-ramp-b-20261127/item.kNcb/t/repo/tests/test_sessions_errors.py", line 1020, in test_send_never_queues_for_sessions_with_non_list_message_containers
+    self.assertEqual(result, expected)
+AssertionError: Tuples differ: (0, '', 'queued steering message for sessi[36 chars])\n') != (1, '', 'sessions: transcript must be a JS[25 chars]s\n')
+
+First differing element 0:
+0
+1
+
++ (1, '', 'sessions: transcript must be a JSON list of message objects\n')
+- (0,
+-  '',
+-  'queued steering message for session 20261206T013132-a4ec82 (2 pending)\n')
+
+======================================================================
+FAIL: test_send_never_queues_for_sessions_with_non_list_message_containers (tests.test_sessions_errors.SessionsErrorTests.test_send_never_queues_for_sessions_with_non_list_message_containers) (messages={}, target='20261206T013132-a4ec82', check='store contents')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/scratch/codex-burn/d0-ramp-b-20261127/item.kNcb/t/repo/tests/test_sessions_errors.py", line 1024, in test_send_never_queues_for_sessions_with_non_list_message_containers
+    self.assertEqual(self._snapshot(), before)
+AssertionError: {'202[1144 chars]3132.803811-3f320c.msg': (384, b'do not queue [99 chars]is')} != {'202[1144 chars]3132.787520-ccfe66.msg': (384, b'do not queue this')}
+Diff is 2806 characters long. Set self.maxDiff to None to see it.
+
+======================================================================
+FAIL: test_send_never_queues_for_sessions_with_non_list_message_containers (tests.test_sessions_errors.SessionsErrorTests.test_send_never_queues_for_sessions_with_non_list_message_containers) (messages={}, target='latest', check='diagnostic')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/scratch/codex-burn/d0-ramp-b-20261127/item.kNcb/t/repo/tests/test_sessions_errors.py", line 1020, in test_send_never_queues_for_sessions_with_non_list_message_containers
+    self.assertEqual(result, expected)
+AssertionError: Tuples differ: (0, '', 'queued steering message for sessi[36 chars])\n') != (1, '', 'sessions: no code session to stee[23 chars].\n')
+
+First differing element 0:
+0
+1
+
++ (1, '', 'sessions: no code session to steer (start `venice code`).\n')
+- (0,
+-  '',
+-  'queued steering message for session 20261206T013132-a4ec82 (3 pending)\n')
+
+======================================================================
+FAIL: test_send_never_queues_for_sessions_with_non_list_message_containers (tests.test_sessions_errors.SessionsErrorTests.test_send_never_queues_for_sessions_with_non_list_message_containers) (messages={}, target='latest', check='store contents')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/scratch/codex-burn/d0-ramp-b-20261127/item.kNcb/t/repo/tests/test_sessions_errors.py", line 1024, in test_send_never_queues_for_sessions_with_non_list_message_containers
+    self.assertEqual(self._snapshot(), before)
+AssertionError: {'202[1145 chars]132.814680-03f0dd.msg': (384, b'do not queue t[195 chars]is')} != {'202[1145 chars]132.803811-3f320c.msg': (384, b'do not queue t[98 chars]is')}
+Diff is 3206 characters long. Set self.maxDiff to None to see it.
+
+======================================================================
+FAIL: test_send_never_queues_for_sessions_with_non_list_message_containers (tests.test_sessions_errors.SessionsErrorTests.test_send_never_queues_for_sessions_with_non_list_message_containers) (messages='not a list', target='20261206T013132-a4ec82', check='diagnostic')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/scratch/codex-burn/d0-ramp-b-20261127/item.kNcb/t/repo/tests/test_sessions_errors.py", line 1020, in test_send_never_queues_for_sessions_with_non_list_message_containers
+    self.assertEqual(result, expected)
+AssertionError: Tuples differ: (0, '', 'queued steering message for sessi[36 chars])\n') != (1, '', 'sessions: transcript must be a JS[25 chars]s\n')
+
+First differing element 0:
+0
+1
+
++ (1, '', 'sessions: transcript must be a JSON list of message objects\n')
+- (0,
+-  '',
+-  'queued steering message for session 20261206T013132-a4ec82 (4 pending)\n')
+
+======================================================================
+FAIL: test_send_never_queues_for_sessions_with_non_list_message_containers (tests.test_sessions_errors.SessionsErrorTests.test_send_never_queues_for_sessions_with_non_list_message_containers) (messages='not a list', target='20261206T013132-a4ec82', check='store contents')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/scratch/codex-burn/d0-ramp-b-20261127/item.kNcb/t/repo/tests/test_sessions_errors.py", line 1024, in test_send_never_queues_for_sessions_with_non_list_message_containers
+    self.assertEqual(self._snapshot(), before)
+AssertionError: {'202[1155 chars]132.825525-f0c2c7.msg': (384, b'do not queue t[292 chars]is')} != {'202[1155 chars]132.814680-03f0dd.msg': (384, b'do not queue t[195 chars]is')}
+Diff is 3616 characters long. Set self.maxDiff to None to see it.
+
+======================================================================
+FAIL: test_send_never_queues_for_sessions_with_non_list_message_containers (tests.test_sessions_errors.SessionsErrorTests.test_send_never_queues_for_sessions_with_non_list_message_containers) (messages='', target='20261206T013132-a4ec82', check='diagnostic')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/scratch/codex-burn/d0-ramp-b-20261127/item.kNcb/t/repo/tests/test_sessions_errors.py", line 1020, in test_send_never_queues_for_sessions_with_non_list_message_containers
+    self.assertEqual(result, expected)
+AssertionError: Tuples differ: (0, '', 'queued steering message for sessi[36 chars])\n') != (1, '', 'sessions: transcript must be a JS[25 chars]s\n')
+
+First differing element 0:
+0
+1
+
++ (1, '', 'sessions: transcript must be a JSON list of message objects\n')
+- (0,
+-  '',
+-  'queued steering message for session 20261206T013132-a4ec82 (5 pending)\n')
+
+======================================================================
+FAIL: test_send_never_queues_for_sessions_with_non_list_message_containers (tests.test_sessions_errors.SessionsErrorTests.test_send_never_queues_for_sessions_with_non_list_message_containers) (messages='', target='20261206T013132-a4ec82', check='store contents')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/scratch/codex-burn/d0-ramp-b-20261127/item.kNcb/t/repo/tests/test_sessions_errors.py", line 1024, in test_send_never_queues_for_sessions_with_non_list_message_containers
+    self.assertEqual(self._snapshot(), before)
+AssertionError: {'202[1339 chars]132.843517-3a6170.msg': (384, b'do not queue t[195 chars]is')} != {'202[1339 chars]132.803811-3f320c.msg': (384, b'do not queue t[98 chars]is')}
+Diff is 4006 characters long. Set self.maxDiff to None to see it.
+
+======================================================================
+FAIL: test_send_never_queues_for_sessions_with_non_list_message_containers (tests.test_sessions_errors.SessionsErrorTests.test_send_never_queues_for_sessions_with_non_list_message_containers) (messages='', target='latest', check='diagnostic')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/scratch/codex-burn/d0-ramp-b-20261127/item.kNcb/t/repo/tests/test_sessions_errors.py", line 1020, in test_send_never_queues_for_sessions_with_non_list_message_containers
+    self.assertEqual(result, expected)
+AssertionError: Tuples differ: (0, '', 'queued steering message for sessi[36 chars])\n') != (1, '', 'sessions: no code session to stee[23 chars].\n')
+
+First differing element 0:
+0
+1
+
++ (1, '', 'sessions: no code session to steer (start `venice code`).\n')
+- (0,
+-  '',
+-  'queued steering message for session 20261206T013132-a4ec82 (6 pending)\n')
+
+======================================================================
+FAIL: test_send_never_queues_for_sessions_with_non_list_message_containers (tests.test_sessions_errors.SessionsErrorTests.test_send_never_queues_for_sessions_with_non_list_message_containers) (messages='', target='latest', check='store contents')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/scratch/codex-burn/d0-ramp-b-20261127/item.kNcb/t/repo/tests/test_sessions_errors.py", line 1024, in test_send_never_queues_for_sessions_with_non_list_message_containers
+    self.assertEqual(self._snapshot(), before)
+AssertionError: {'202[1532 chars]3132.854125-e3f2a9.msg': (384, b'do not queue [99 chars]is')} != {'202[1532 chars]3132.787520-ccfe66.msg': (384, b'do not queue this')}
+Diff is 4406 characters long. Set self.maxDiff to None to see it.
+
+======================================================================
+FAIL: test_send_never_queues_for_sessions_with_non_list_message_containers (tests.test_sessions_errors.SessionsErrorTests.test_send_never_queues_for_sessions_with_non_list_message_containers) (messages=0, target='20261206T013132-a4ec82', check='diagnostic')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/scratch/codex-burn/d0-ramp-b-20261127/item.kNcb/t/repo/tests/test_sessions_errors.py", line 1020, in test_send_never_queues_for_sessions_with_non_list_message_containers
+    self.assertEqual(result, expected)
+AssertionError: Tuples differ: (0, '', 'queued steering message for sessi[36 chars])\n') != (1, '', 'sessions: transcript must be a JS[25 chars]s\n')
+
+First differing element 0:
+0
+1
+
++ (1, '', 'sessions: transcript must be a JSON list of message objects\n')
+- (0,
+-  '',
+-  'queued steering message for session 20261206T013132-a4ec82 (7 pending)\n')
+
+======================================================================
+FAIL: test_send_never_queues_for_sessions_with_non_list_message_containers (tests.test_sessions_errors.SessionsErrorTests.test_send_never_queues_for_sessions_with_non_list_message_containers) (messages=0, target='20261206T013132-a4ec82', check='store contents')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/scratch/codex-burn/d0-ramp-b-20261127/item.kNcb/t/repo/tests/test_sessions_errors.py", line 1024, in test_send_never_queues_for_sessions_with_non_list_message_containers
+    self.assertEqual(self._snapshot(), before)
+AssertionError: {'202[1532 chars]132.864401-aa027c.msg': (384, b'do not queue t[195 chars]is')} != {'202[1532 chars]132.854125-e3f2a9.msg': (384, b'do not queue t[98 chars]is')}
+Diff is 4766 characters long. Set self.maxDiff to None to see it.
+
+======================================================================
+FAIL: test_send_never_queues_for_sessions_with_non_list_message_containers (tests.test_sessions_errors.SessionsErrorTests.test_send_never_queues_for_sessions_with_non_list_message_containers) (messages=0, target='latest', check='diagnostic')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/scratch/codex-burn/d0-ramp-b-20261127/item.kNcb/t/repo/tests/test_sessions_errors.py", line 1020, in test_send_never_queues_for_sessions_with_non_list_message_containers
+    self.assertEqual(result, expected)
+AssertionError: Tuples differ: (0, '', 'queued steering message for sessi[36 chars])\n') != (1, '', 'sessions: no code session to stee[23 chars].\n')
+
+First differing element 0:
+0
+1
+
++ (1, '', 'sessions: no code session to steer (start `venice code`).\n')
+- (0,
+-  '',
+-  'queued steering message for session 20261206T013132-a4ec82 (8 pending)\n')
+
+======================================================================
+FAIL: test_send_never_queues_for_sessions_with_non_list_message_containers (tests.test_sessions_errors.SessionsErrorTests.test_send_never_queues_for_sessions_with_non_list_message_containers) (messages=0, target='latest', check='store contents')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/scratch/codex-burn/d0-ramp-b-20261127/item.kNcb/t/repo/tests/test_sessions_errors.py", line 1024, in test_send_never_queues_for_sessions_with_non_list_message_containers
+    self.assertEqual(self._snapshot(), before)
+AssertionError: {'202[1725 chars]3132.876771-9b7f9d.msg': (384, b'do not queue [99 chars]is')} != {'202[1725 chars]3132.787520-ccfe66.msg': (384, b'do not queue this')}
+Diff is 5166 characters long. Set self.maxDiff to None to see it.
+
+======================================================================
+FAIL: test_send_never_queues_for_sessions_with_non_list_message_containers (tests.test_sessions_errors.SessionsErrorTests.test_send_never_queues_for_sessions_with_non_list_message_containers) (messages=False, target='20261206T013132-a4ec82', check='diagnostic')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/scratch/codex-burn/d0-ramp-b-20261127/item.kNcb/t/repo/tests/test_sessions_errors.py", line 1020, in test_send_never_queues_for_sessions_with_non_list_message_containers
+    self.assertEqual(result, expected)
+AssertionError: Tuples differ: (0, '', 'queued steering message for sessi[36 chars])\n') != (1, '', 'sessions: transcript must be a JS[25 chars]s\n')
+
+First differing element 0:
+0
+1
+
++ (1, '', 'sessions: transcript must be a JSON list of message objects\n')
+- (0,
+-  '',
+-  'queued steering message for session 20261206T013132-a4ec82 (9 pending)\n')
+
+======================================================================
+FAIL: test_send_never_queues_for_sessions_with_non_list_message_containers (tests.test_sessions_errors.SessionsErrorTests.test_send_never_queues_for_sessions_with_non_list_message_containers) (messages=False, target='20261206T013132-a4ec82', check='store contents')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/scratch/codex-burn/d0-ramp-b-20261127/item.kNcb/t/repo/tests/test_sessions_errors.py", line 1024, in test_send_never_queues_for_sessions_with_non_list_message_containers
+    self.assertEqual(self._snapshot(), before)
+AssertionError: {'202[1536 chars]132.889039-f48a93.msg': (384, b'do not queue t[389 chars]is')} != {'202[1536 chars]132.864401-aa027c.msg': (384, b'do not queue t[292 chars]is')}
+Diff is 5609 characters long. Set self.maxDiff to None to see it.
+
+======================================================================
+FAIL: test_send_never_queues_for_sessions_with_non_list_message_containers (tests.test_sessions_errors.SessionsErrorTests.test_send_never_queues_for_sessions_with_non_list_message_containers) (messages=False, target='latest', check='diagnostic')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/scratch/codex-burn/d0-ramp-b-20261127/item.kNcb/t/repo/tests/test_sessions_errors.py", line 1020, in test_send_never_queues_for_sessions_with_non_list_message_containers
+    self.assertEqual(result, expected)
+AssertionError: Tuples differ: (0, '', 'queued steering message for sessi[37 chars])\n') != (1, '', 'sessions: no code session to stee[23 chars].\n')
+
+First differing element 0:
+0
+1
+
++ (1, '', 'sessions: no code session to steer (start `venice code`).\n')
+- (0,
+-  '',
+-  'queued steering message for session 20261206T013132-a4ec82 (10 pending)\n')
+
+======================================================================
+FAIL: test_send_never_queues_for_sessions_with_non_list_message_containers (tests.test_sessions_errors.SessionsErrorTests.test_send_never_queues_for_sessions_with_non_list_message_containers) (messages=False, target='latest', check='store contents')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/scratch/codex-burn/d0-ramp-b-20261127/item.kNcb/t/repo/tests/test_sessions_errors.py", line 1024, in test_send_never_queues_for_sessions_with_non_list_message_containers
+    self.assertEqual(self._snapshot(), before)
+AssertionError: {'202[1633 chars]132.899947-9511c2.msg': (384, b'do not queue t[389 chars]is')} != {'202[1633 chars]132.864401-aa027c.msg': (384, b'do not queue t[292 chars]is')}
+Diff is 6009 characters long. Set self.maxDiff to None to see it.
+
+======================================================================
+FAIL: test_show_and_discovery_reject_non_list_message_containers (tests.test_sessions_errors.SessionsErrorTests.test_show_and_discovery_reject_non_list_message_containers) (messages={}, args=('show', '20261206T013132-bacdf4'))
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/scratch/codex-burn/d0-ramp-b-20261127/item.kNcb/t/repo/tests/test_sessions_errors.py", line 995, in test_show_and_discovery_reject_non_list_message_containers
+    self.assertEqual(self._run(*args), expected)
+AssertionError: Tuples differ: (0, 'id:      20261206T013132-bacdf4\ncomm[135 chars], '') != (1, '', 'sessions: transcript must be a JS[25 chars]s\n')
+
+First differing element 0:
+0
+1
+
++ (1, '', 'sessions: transcript must be a JSON list of message objects\n')
+- (0,
+-  'id:      20261206T013132-bacdf4\n'
+-  'command: code\n'
+-  'created: 2026-12-06T01:31:32.957118+00:00\n'
+-  'updated: 2026-12-06T01:31:32.957140+00:00\n'
+-  'model:   fixture-model\n'
+-  'messages: 0\n',
+-  '')
+
+======================================================================
+FAIL: test_show_and_discovery_reject_non_list_message_containers (tests.test_sessions_errors.SessionsErrorTests.test_show_and_discovery_reject_non_list_message_containers) (messages={}, args=('ls', '--json'))
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/scratch/codex-burn/d0-ramp-b-20261127/item.kNcb/t/repo/tests/test_sessions_errors.py", line 995, in test_show_and_discovery_reject_non_list_message_containers
+    self.assertEqual(self._run(*args), expected)
+AssertionError: Tuples differ: (0, '[\n  {\n    "id": "20261206T013132-bacdf4"[157 chars], '') != (0, '[]\n', '')
+
+First differing element 1:
+'[\n  {\n    "id": "20261206T013132-bacdf4"[152 chars]n]\n'
+'[]\n'
+
++ (0, '[]\n', '')
+- (0,
+-  '[\n'
+-  '  {\n'
+-  '    "id": "20261206T013132-bacdf4",\n'
+-  '    "command": "code",\n'
+-  '    "updated": "2026-12-06T01:31:32.957140+00:00",\n'
+-  '    "messages": 0,\n'
+-  '    "model": "fixture-model",\n'
+-  '    "pending": 0\n'
+-  '  }\n'
+-  ']\n',
+-  '')
+
+======================================================================
+FAIL: test_show_and_discovery_reject_non_list_message_containers (tests.test_sessions_errors.SessionsErrorTests.test_show_and_discovery_reject_non_list_message_containers) (messages='', args=('show', '20261206T013132-bacdf4'))
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/scratch/codex-burn/d0-ramp-b-20261127/item.kNcb/t/repo/tests/test_sessions_errors.py", line 995, in test_show_and_discovery_reject_non_list_message_containers
+    self.assertEqual(self._run(*args), expected)
+AssertionError: Tuples differ: (0, 'id:      20261206T013132-bacdf4\ncomm[135 chars], '') != (1, '', 'sessions: transcript must be a JS[25 chars]s\n')
+
+First differing element 0:
+0
+1
+
++ (1, '', 'sessions: transcript must be a JSON list of message objects\n')
+- (0,
+-  'id:      20261206T013132-bacdf4\n'
+-  'command: code\n'
+-  'created: 2026-12-06T01:31:32.957118+00:00\n'
+-  'updated: 2026-12-06T01:31:32.957140+00:00\n'
+-  'model:   fixture-model\n'
+-  'messages: 0\n',
+-  '')
+
+======================================================================
+FAIL: test_show_and_discovery_reject_non_list_message_containers (tests.test_sessions_errors.SessionsErrorTests.test_show_and_discovery_reject_non_list_message_containers) (messages='', args=('ls', '--json'))
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/scratch/codex-burn/d0-ramp-b-20261127/item.kNcb/t/repo/tests/test_sessions_errors.py", line 995, in test_show_and_discovery_reject_non_list_message_containers
+    self.assertEqual(self._run(*args), expected)
+AssertionError: Tuples differ: (0, '[\n  {\n    "id": "20261206T013132-bacdf4"[157 chars], '') != (0, '[]\n', '')
+
+First differing element 1:
+'[\n  {\n    "id": "20261206T013132-bacdf4"[152 chars]n]\n'
+'[]\n'
+
++ (0, '[]\n', '')
+- (0,
+-  '[\n'
+-  '  {\n'
+-  '    "id": "20261206T013132-bacdf4",\n'
+-  '    "command": "code",\n'
+-  '    "updated": "2026-12-06T01:31:32.957140+00:00",\n'
+-  '    "messages": 0,\n'
+-  '    "model": "fixture-model",\n'
+-  '    "pending": 0\n'
+-  '  }\n'
+-  ']\n',
+-  '')
+
+======================================================================
+FAIL: test_show_and_discovery_reject_non_list_message_containers (tests.test_sessions_errors.SessionsErrorTests.test_show_and_discovery_reject_non_list_message_containers) (messages=0, args=('show', '20261206T013132-bacdf4'))
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/scratch/codex-burn/d0-ramp-b-20261127/item.kNcb/t/repo/tests/test_sessions_errors.py", line 995, in test_show_and_discovery_reject_non_list_message_containers
+    self.assertEqual(self._run(*args), expected)
+AssertionError: Tuples differ: (0, 'id:      20261206T013132-bacdf4\ncomm[135 chars], '') != (1, '', 'sessions: transcript must be a JS[25 chars]s\n')
+
+First differing element 0:
+0
+1
+
++ (1, '', 'sessions: transcript must be a JSON list of message objects\n')
+- (0,
+-  'id:      20261206T013132-bacdf4\n'
+-  'command: code\n'
+-  'created: 2026-12-06T01:31:32.957118+00:00\n'
+-  'updated: 2026-12-06T01:31:32.957140+00:00\n'
+-  'model:   fixture-model\n'
+-  'messages: 0\n',
+-  '')
+
+======================================================================
+FAIL: test_show_and_discovery_reject_non_list_message_containers (tests.test_sessions_errors.SessionsErrorTests.test_show_and_discovery_reject_non_list_message_containers) (messages=0, args=('ls', '--json'))
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/scratch/codex-burn/d0-ramp-b-20261127/item.kNcb/t/repo/tests/test_sessions_errors.py", line 995, in test_show_and_discovery_reject_non_list_message_containers
+    self.assertEqual(self._run(*args), expected)
+AssertionError: Tuples differ: (0, '[\n  {\n    "id": "20261206T013132-bacdf4"[157 chars], '') != (0, '[]\n', '')
+
+First differing element 1:
+'[\n  {\n    "id": "20261206T013132-bacdf4"[152 chars]n]\n'
+'[]\n'
+
++ (0, '[]\n', '')
+- (0,
+-  '[\n'
+-  '  {\n'
+-  '    "id": "20261206T013132-bacdf4",\n'
+-  '    "command": "code",\n'
+-  '    "updated": "2026-12-06T01:31:32.957140+00:00",\n'
+-  '    "messages": 0,\n'
+-  '    "model": "fixture-model",\n'
+-  '    "pending": 0\n'
+-  '  }\n'
+-  ']\n',
+-  '')
+
+======================================================================
+FAIL: test_show_and_discovery_reject_non_list_message_containers (tests.test_sessions_errors.SessionsErrorTests.test_show_and_discovery_reject_non_list_message_containers) (messages=False, args=('show', '20261206T013132-bacdf4'))
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/scratch/codex-burn/d0-ramp-b-20261127/item.kNcb/t/repo/tests/test_sessions_errors.py", line 995, in test_show_and_discovery_reject_non_list_message_containers
+    self.assertEqual(self._run(*args), expected)
+AssertionError: Tuples differ: (0, 'id:      20261206T013132-bacdf4\ncomm[135 chars], '') != (1, '', 'sessions: transcript must be a JS[25 chars]s\n')
+
+First differing element 0:
+0
+1
+
++ (1, '', 'sessions: transcript must be a JSON list of message objects\n')
+- (0,
+-  'id:      20261206T013132-bacdf4\n'
+-  'command: code\n'
+-  'created: 2026-12-06T01:31:32.957118+00:00\n'
+-  'updated: 2026-12-06T01:31:32.957140+00:00\n'
+-  'model:   fixture-model\n'
+-  'messages: 0\n',
+-  '')
+
+======================================================================
+FAIL: test_show_and_discovery_reject_non_list_message_containers (tests.test_sessions_errors.SessionsErrorTests.test_show_and_discovery_reject_non_list_message_containers) (messages=False, args=('ls', '--json'))
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/scratch/codex-burn/d0-ramp-b-20261127/item.kNcb/t/repo/tests/test_sessions_errors.py", line 995, in test_show_and_discovery_reject_non_list_message_containers
+    self.assertEqual(self._run(*args), expected)
+AssertionError: Tuples differ: (0, '[\n  {\n    "id": "20261206T013132-bacdf4"[157 chars], '') != (0, '[]\n', '')
+
+First differing element 1:
+'[\n  {\n    "id": "20261206T013132-bacdf4"[152 chars]n]\n'
+'[]\n'
+
++ (0, '[]\n', '')
+- (0,
+-  '[\n'
+-  '  {\n'
+-  '    "id": "20261206T013132-bacdf4",\n'
+-  '    "command": "code",\n'
+-  '    "updated": "2026-12-06T01:31:32.957140+00:00",\n'
+-  '    "messages": 0,\n'
+-  '    "model": "fixture-model",\n'
+-  '    "pending": 0\n'
+-  '  }\n'
+-  ']\n',
+-  '')
+
+----------------------------------------------------------------------
+Ran 59 tests in 1.511s
+
+FAILED (failures=49, errors=2)
