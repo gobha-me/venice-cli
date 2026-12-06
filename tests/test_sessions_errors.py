@@ -4421,6 +4421,44 @@ class SessionsErrorTests(unittest.TestCase):
                         (2, "", "sessions: empty steering message\n", "", before),
                     )
 
+    def test_explicit_null_transcript_is_not_an_empty_message_list(self):
+        saved = self._saved()
+        path = self.store / f"{saved.id}.json"
+        envelope = saved.to_envelope()
+        # A persisted transcript must be a list. An explicit JSON null is
+        # different from a deliberately saved zero-message conversation.
+        envelope["messages"] = None
+        path.write_text(json.dumps(envelope), encoding="utf-8")
+        before = self._snapshot()
+        invalid = (
+            1,
+            "",
+            "sessions: transcript must be a JSON list of message objects\n",
+        )
+        for args, expected in (
+            (("show", saved.id), invalid),
+            (("ls",), (0, "", EMPTY_STORE)),
+            (("ls", "--json"), (0, "[]\n", "")),
+            (("send", "latest", ""), (1, "", NO_CODE_SESSION)),
+            (("send", saved.id, ""), invalid),
+        ):
+            with self.subTest(args=args):
+                self.assertEqual(
+                    (self._run(*args), self._snapshot()), (expected, before)
+                )
+
+        # Repair only the transcript field. Both steering targets should now
+        # resolve, but neither may enqueue an empty message.
+        envelope["messages"] = []
+        path.write_text(json.dumps(envelope), encoding="utf-8")
+        repaired = self._snapshot()
+        for target in (saved.id, "latest"):
+            with self.subTest(target=target, phase="repaired"):
+                self.assertEqual(
+                    (self._run("send", target, ""), self._snapshot()),
+                    ((2, "", "sessions: empty steering message\n"), repaired),
+                )
+
 
 if __name__ == "__main__":
     unittest.main()
