@@ -942,6 +942,71 @@ class SessionsErrorTests(unittest.TestCase):
                     (self._run(*args), self._snapshot()), (expected, before)
                 )
 
+    def test_empty_steer_preserves_inflight_mailbox_write_and_pending_count(self):
+        saved = self._saved()
+        mailbox = self.store / saved.id / "mailbox"
+        mailbox.parent.mkdir(mode=0o700)
+        mailbox.mkdir(mode=0o700)
+        queued = mailbox / "20260101T000000.000000-abcdef.msg"
+        inflight = mailbox / "20260101T000001.000000-abcdef.tmp"
+        queued.write_bytes(b"already queued")
+        inflight.write_bytes(b"unfinished message")
+        before = self._snapshot()
+
+        empty = (2, "", "sessions: empty steering message\n")
+        for target in (saved.id, "latest"):
+            with self.subTest(target=target):
+                self.assertEqual(
+                    (
+                        self._run("send", target, "-", stdin=" \t\n"),
+                        self._snapshot(),
+                    ),
+                    (empty, before),
+                )
+
+        listing = [
+            {
+                "id": saved.id,
+                "command": "code",
+                "updated": saved.updated,
+                "messages": 1,
+                "model": "fixture-model",
+                "pending": 1,
+            }
+        ]
+        code, out, err = self._run("ls", "--json")
+        self.assertEqual(
+            (code, json.loads(out), err, self._snapshot()), (0, listing, "", before)
+        )
+
+        # A rejected steer has not consumed a queue slot. The next valid
+        # steer adds exactly one finished message, not the in-flight write.
+        result = self._run("send", "latest", "-", stdin="\n retry this \n")
+        after = self._snapshot()
+        self.assertEqual(
+            (result, {name: after.get(name) for name in before}),
+            (
+                (
+                    0,
+                    "",
+                    f"queued steering message for session {saved.id} (2 pending)\n",
+                ),
+                before,
+            ),
+        )
+        added = set(after) - set(before)
+        self.assertEqual(
+            sorted(
+                (Path(name).parent, Path(name).suffix, after[name][1]) for name in added
+            ),
+            [(mailbox.relative_to(self.store), ".msg", b"retry this")],
+        )
+        listing[0]["pending"] = 2
+        code, out, err = self._run("ls", "--json")
+        self.assertEqual(
+            (code, json.loads(out), err, self._snapshot()), (0, listing, "", after)
+        )
+
     def test_send_unicode_whitespace_preserves_queued_steers(self):
         saved = self._saved()
         mailbox = self.store / saved.id / "mailbox"
