@@ -2208,6 +2208,50 @@ class SessionsErrorTests(unittest.TestCase):
                 with self.subTest(check="store contents"):
                     self.assertEqual(self._snapshot(), before_send)
 
+    def test_malformed_json_numbers_do_not_resolve_as_saved_sessions(self):
+        self.store.mkdir()
+        path = self.store / "broken.json"
+        valid = (
+            '{"venice_session":3,"command":"code","messages":[],"usage":{"total":1e+2}}'
+        )
+        # A leading zero in the version or a truncated exponent in usage
+        # makes the whole document invalid, not just the numeric field.
+        for payload, detail in (
+            (
+                valid.replace('"venice_session":3', '"venice_session":03'),
+                "Expecting ',' delimiter: line 1 column 20 (char 19)",
+            ),
+            (
+                valid.replace("1e+2", "1e+"),
+                "Expecting ',' delimiter: line 1 column 70 (char 69)",
+            ),
+        ):
+            path.write_text(payload, encoding="utf-8")
+            before = self._snapshot()
+            invalid = (1, "", f"sessions: invalid session JSON in {path}: {detail}\n")
+            for args, expected in (
+                (("show", "broken"), invalid),
+                (("ls",), (0, "", EMPTY_STORE)),
+                (("ls", "--json"), (0, "[]\n", "")),
+                (("send", "latest", ""), (1, "", NO_CODE_SESSION)),
+                (("send", "broken", ""), invalid),
+            ):
+                with self.subTest(payload=payload, args=args):
+                    self.assertEqual(
+                        (self._run(*args), self._snapshot()), (expected, before)
+                    )
+
+        # The corrected exponent is legal JSON. Empty input must now be
+        # rejected because of its content rather than the target's validity.
+        path.write_text(valid, encoding="utf-8")
+        repaired = self._snapshot()
+        for target in ("broken", "latest"):
+            with self.subTest(target=target, phase="repaired"):
+                self.assertEqual(
+                    (self._run("send", target, ""), self._snapshot()),
+                    ((2, "", "sessions: empty steering message\n"), repaired),
+                )
+
     def test_nonfinite_json_constants_are_rejected_by_inspection_and_discovery(self):
         self.store.mkdir()
         path = self.store / "broken.json"
