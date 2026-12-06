@@ -3688,6 +3688,53 @@ class SessionsErrorTests(unittest.TestCase):
             with self.subTest(args=args):
                 self.assertEqual((self._run(*args), self._snapshot()), (expected, {}))
 
+    def test_missing_store_under_read_only_parent_keeps_missing_diagnostics(self):
+        parent = self.root / "read-only-parent"
+        parent.mkdir()
+        retained = parent / "retain.txt"
+        retained.write_bytes(b"unrelated data")
+        retained_mode = stat.S_IMODE(retained.stat().st_mode)
+        self.store = parent / "sessions"
+        original_mode = stat.S_IMODE(parent.stat().st_mode)
+        parent.chmod(0o555)
+        self.addCleanup(parent.chmod, original_mode)
+        self.assertFalse(os.access(parent, os.W_OK), "fixture must deny writes")
+
+        # A nonexistent store is empty, not a write failure. Read/manage
+        # commands must not try to initialize the store just to report absence.
+        with mock.patch.dict(os.environ, {"VENICE_SESSIONS_DIR": str(self.store)}):
+            for args, expected in (
+                (("ls",), (0, "", EMPTY_STORE)),
+                (("ls", "--json"), (0, "[]\n", "")),
+                (
+                    ("show", "absent"),
+                    (1, "", f"sessions: no session 'absent' in {self.store}\n"),
+                ),
+                (
+                    ("send", "absent", "hello"),
+                    (1, "", "sessions: no session named 'absent'\n"),
+                ),
+                (("send", "latest", "hello"), (1, "", NO_CODE_SESSION)),
+                (("rm", "absent"), (1, "", "sessions: no session named 'absent'\n")),
+            ):
+                with self.subTest(args=args):
+                    self.assertEqual(
+                        (
+                            self._run(*args),
+                            sorted(path.name for path in parent.iterdir()),
+                            retained.read_bytes(),
+                            stat.S_IMODE(retained.stat().st_mode),
+                            stat.S_IMODE(parent.stat().st_mode),
+                        ),
+                        (
+                            expected,
+                            ["retain.txt"],
+                            b"unrelated data",
+                            retained_mode,
+                            0o555,
+                        ),
+                    )
+
 
 if __name__ == "__main__":
     unittest.main()
