@@ -2418,6 +2418,64 @@ class SessionsErrorTests(unittest.TestCase):
             ),
         )
 
+    def _run_with_unconsumed_stdin(self, *args):
+        source = io.StringIO("already read\nkeep this input\nnext line\n")
+        source.readline()
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(err),
+            mock.patch.object(sys, "stdin", source),
+        ):
+            code = cli.main(["sessions", *args])
+        return (code, out.getvalue(), err.getvalue()), source.read()
+
+    def test_missing_send_target_does_not_consume_stdin(self):
+        # Resolve an unavailable target before reading a piped message. A
+        # reader that is still waiting for input must not delay this error.
+        for state in ("absent store", "chat-only store"):
+            if state == "chat-only store":
+                self._saved(command="chat")
+            before = self._snapshot()
+            for target, diagnostic in (
+                ("absent", "sessions: no session named 'absent'\n"),
+                ("latest", NO_CODE_SESSION),
+            ):
+                with self.subTest(state=state, target=target):
+                    self.assertEqual(
+                        (
+                            self._run_with_unconsumed_stdin("send", target, "-"),
+                            self._snapshot(),
+                        ),
+                        (((1, "", diagnostic), "keep this input\nnext line\n"), before),
+                    )
+
+    def test_explicit_empty_send_preserves_unread_stdin_and_existing_queue(self):
+        saved = self._saved()
+        mailbox = self.store / saved.id / "mailbox"
+        mailbox.mkdir(parents=True)
+        (mailbox / "20260101T000000.000000-abcdef.msg").write_bytes(b"keep queued")
+        before = self._snapshot()
+        # Only '-' requests stdin. Even if a caller supplies both an argument
+        # and piped input, whitespace arguments must neither consume the input
+        # nor append a message to the existing queue.
+        for target in (saved.id, "latest"):
+            for text in ("", " \t\n"):
+                with self.subTest(target=target, text=text):
+                    self.assertEqual(
+                        (
+                            self._run_with_unconsumed_stdin("send", target, text),
+                            self._snapshot(),
+                        ),
+                        (
+                            (
+                                (2, "", "sessions: empty steering message\n"),
+                                "keep this input\nnext line\n",
+                            ),
+                            before,
+                        ),
+                    )
+
 
 if __name__ == "__main__":
     unittest.main()
