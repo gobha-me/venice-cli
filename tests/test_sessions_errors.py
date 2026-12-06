@@ -2106,6 +2106,63 @@ class SessionsErrorTests(unittest.TestCase):
                     (self._run(*args), self._snapshot()), (expected, before)
                 )
 
+    def test_list_cat_and_remove_aliases_on_empty_store(self):
+        self.store.mkdir()
+        before = self._snapshot()
+        for args, expected in (
+            (("list",), (0, "", EMPTY_STORE)),
+            (("list", "--json"), (0, "[]\n", "")),
+            (
+                ("cat", "absent"),
+                (1, "", f"sessions: no session 'absent' in {self.store}\n"),
+            ),
+            (("remove", "absent"), (1, "", "sessions: no session named 'absent'\n")),
+        ):
+            with self.subTest(args=args):
+                self.assertEqual(
+                    (self._run(*args), self._snapshot()), (expected, before)
+                )
+
+    def test_cat_and_remove_aliases_handle_corruption_in_read_only_store(self):
+        self.store.mkdir()
+        path = self.store / "broken.json"
+        path.write_bytes(b" \t\n")
+        before = self._snapshot()
+        original_mode = stat.S_IMODE(self.store.stat().st_mode)
+        self.store.chmod(0o555)
+        try:
+            self.assertFalse(os.access(self.store, os.W_OK))
+            denied = PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(path))
+            diagnostic = (
+                f"sessions: invalid session JSON in {path}: "
+                "Expecting value: line 2 column 1 (char 3)\n"
+            )
+            for args, expected in (
+                (("cat", "broken"), (1, "", diagnostic)),
+                (("list", "--json"), (0, "[]\n", "")),
+                (
+                    ("remove", "broken"),
+                    (1, "", f"sessions: cannot delete session 'broken': {denied}\n"),
+                ),
+            ):
+                with self.subTest(args=args):
+                    self.assertEqual(
+                        (self._run(*args), self._snapshot()), (expected, before)
+                    )
+        finally:
+            self.store.chmod(original_mode)
+
+        # Once the store is writable, the same alias must remove the corrupt
+        # file without parsing it, and a repeated removal must report absence.
+        for expected in (
+            (0, "", "removed session 'broken'.\n"),
+            (1, "", "sessions: no session named 'broken'\n"),
+        ):
+            with self.subTest(expected=expected):
+                self.assertEqual(
+                    (self._run("remove", "broken"), self._snapshot()), (expected, {})
+                )
+
 
 if __name__ == "__main__":
     unittest.main()
