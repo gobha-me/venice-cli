@@ -4068,6 +4068,53 @@ class SessionsErrorTests(unittest.TestCase):
             ((1, "", "sessions: no session named 'interrupted'\n"), {}),
         )
 
+    def test_corrupt_scalar_roles_mixed_with_valid_roles_are_rejected(self):
+        saved = self._saved()
+        path = self.store / f"{saved.id}.json"
+        envelope = saved.to_envelope()
+        valid_message = envelope["messages"][0]
+        invalid = (
+            1,
+            "",
+            "sessions: transcript must be a JSON list of message objects\n",
+        )
+
+        # Unlike list-valued roles, JSON scalar roles are hashable. They
+        # still cannot describe a turn and must not reach the show summary
+        # (which sorts role names) or qualify the session for steering.
+        for role in (None, 0, True):
+            envelope["messages"] = [
+                valid_message,
+                {"role": role, "content": "damaged turn"},
+            ]
+            path.write_text(json.dumps(envelope), encoding="utf-8")
+            for args, expected in (
+                (("show", saved.id), invalid),
+                (("ls",), (0, "", EMPTY_STORE)),
+                (("ls", "--json"), (0, "[]\n", "")),
+                (("send", "latest", "hello"), (1, "", NO_CODE_SESSION)),
+                (("send", saved.id, "hello"), invalid),
+            ):
+                before = self._snapshot()
+                with self.subTest(role=role, args=args):
+                    # Observe real process status and diagnostic, including
+                    # whether malformed content produces an uncaught traceback.
+                    self.assertEqual(
+                        (self._run_sessions_process(*args), self._snapshot()),
+                        (expected, before),
+                    )
+
+        # Corrupt content must not prevent deleting the requested file.
+        for expected in (
+            (0, "", f"removed session '{saved.id}'.\n"),
+            (1, "", f"sessions: no session named '{saved.id}'\n"),
+        ):
+            with self.subTest(removal=expected):
+                self.assertEqual(
+                    (self._run_sessions_process("rm", saved.id), self._snapshot()),
+                    (expected, {}),
+                )
+
 
 if __name__ == "__main__":
     unittest.main()
