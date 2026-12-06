@@ -4564,6 +4564,45 @@ class SessionsErrorTests(unittest.TestCase):
                     ((2, "", "sessions: empty steering message\n"), repaired),
                 )
 
+    def test_reordered_archive_entries_make_session_corrupt_until_repaired(self):
+        saved = self._saved_with_archive()
+        path = self.store / f"{saved.id}.json"
+        original = path.read_bytes()
+        envelope = json.loads(original)
+        # Both archive entries are individually valid, but their sequence is
+        # part of the envelope contract. A reorder must not be auto-repaired.
+        envelope["context_archive"].reverse()
+        path.write_text(json.dumps(envelope), encoding="utf-8")
+        before = self._snapshot()
+        invalid = (
+            1,
+            "",
+            "sessions: invalid context archive: context_archive entry 1 has an invalid id\n",
+        )
+        for args, expected in (
+            (("show", saved.id), invalid),
+            (("ls",), (0, "", EMPTY_STORE)),
+            (("ls", "--json"), (0, "[]\n", "")),
+            (("send", "latest", "hello"), (1, "", NO_CODE_SESSION)),
+            (("send", saved.id, "hello"), invalid),
+        ):
+            with self.subTest(args=args):
+                self.assertEqual(
+                    (self._run(*args), self._snapshot()), (expected, before)
+                )
+
+        # Restore just the original envelope, retaining its existing blobs.
+        # The same target is now valid, but an empty steer must still fail
+        # without modifying any of the restored session data.
+        path.write_bytes(original)
+        repaired = self._snapshot()
+        for target in (saved.id, "latest"):
+            with self.subTest(target=target, phase="repaired"):
+                self.assertEqual(
+                    (self._run("send", target, ""), self._snapshot()),
+                    ((2, "", "sessions: empty steering message\n"), repaired),
+                )
+
 
 if __name__ == "__main__":
     unittest.main()
