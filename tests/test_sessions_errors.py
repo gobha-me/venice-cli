@@ -442,6 +442,59 @@ class SessionsErrorTests(unittest.TestCase):
     def test_send_whitespace_stdin_does_not_create_a_mailbox(self):
         self._assert_empty_message_rejected("-", stdin=" \t\n ")
 
+    def test_empty_steer_preserves_inflight_message_and_pending_count(self):
+        saved = self._saved()
+        mailbox = self.store / saved.id / "mailbox"
+        mailbox.mkdir(parents=True, mode=0o700)
+        mailbox.parent.chmod(0o700)
+        # A writer has staged a message, but has not committed the .msg file.
+        # Even a complete-looking temporary payload is not pending yet.
+        (mailbox / "20260101T000000.000000-abcdef.tmp").write_bytes(b"in flight")
+        (mailbox / "not-a-message.msg").mkdir()
+        before = self._snapshot()
+        listing = f"{saved.id}  [code]  {saved.updated}  1 msgs  fixture-model"
+
+        for target, message, stdin in (
+            (saved.id, "", ""),
+            ("latest", "-", " \t\n"),
+        ):
+            with self.subTest(target=target, check="rejection"):
+                self.assertEqual(
+                    (self._run("send", target, message, stdin=stdin), self._snapshot()),
+                    ((2, "", "sessions: empty steering message\n"), before),
+                )
+            with self.subTest(target=target, check="pending count"):
+                self.assertEqual(
+                    (self._run("ls"), self._snapshot()),
+                    ((0, listing + "\n", ""), before),
+                )
+
+        # A successful retry must count only the newly committed steer and
+        # must not delete, deliver, or change the other writer's staged file.
+        result = self._run("send", "latest", "retry")
+        after = self._snapshot()
+        added = [
+            (Path(name).parent, Path(name).suffix, entry)
+            for name, entry in after.items()
+            if name not in before
+        ]
+        self.assertEqual(
+            (result, {name: after.get(name) for name in before}, added),
+            (
+                (
+                    0,
+                    "",
+                    f"queued steering message for session {saved.id} (1 pending)\n",
+                ),
+                before,
+                [(mailbox.relative_to(self.store), ".msg", (0o600, b"retry"))],
+            ),
+        )
+        self.assertEqual(
+            (self._run("ls"), self._snapshot()),
+            ((0, listing + "  (1 pending)\n", ""), after),
+        )
+
     def test_send_read_only_store_reports_permission_error_without_partial_mailbox(
         self,
     ):
