@@ -607,6 +607,72 @@ class TestToolFitHarness(unittest.TestCase):
         self.assertCountEqual([file.name for file in (path / "drafts").iterdir()],
                               ["offline-preview.md", "project-index.md"])
 
+    def test_paginated_gh_output_deduplicates_multiline_issue_records(self):
+        # gh api --paginate --jq emits each selected object as pretty-printed
+        # JSON, not JSON Lines. The final issue is on the second page. Both
+        # title and marker matches must survive the complete listing.
+        self.issues = [
+            {"title": "Tool gap: Offline Preview", "body": None},
+            *[{"title": f"Unrelated issue {i}", "body": "Example: {not a record}\nNext line."}
+              for i in range(99)],
+            {"title": "Access the design archive", "body": "<!-- tool-fit-gap: archive-reader -->"},
+        ]
+        run_command = self.run_command
+
+        def paginated_gh(command, **kwargs):
+            completed = run_command(command, **kwargs)
+            if Path(command[0]).name == "gh":
+                self.assertIn("--paginate", command)
+                if "--jq" in command:
+                    query = command[command.index("--jq") + 1]
+                    # An explicit @json projection produces compact strings;
+                    # the ordinary object projection uses multiline JSON.
+                    indent = None if "@json" in query else 2
+                    completed.stdout = "".join(
+                        json.dumps(issue, indent=indent) + "\n" for issue in self.issues
+                    )
+                else:
+                    pages = [self.issues[:100], self.issues[100:]]
+                    completed.stdout = (json.dumps(pages) if "--slurp" in command else
+                                        "\n".join(json.dumps(page) for page in pages))
+            return completed
+
+        with mock.patch.object(self, "run_command", side_effect=paginated_gh):
+            path, report = self.read_report()
+
+        self.assertEqual([Path(command[0]).name for command, _ in self.commands],
+                         ["gh", "venice"])
+        expected = ["batch-image-export", "project-index"]
+        self.assertCountEqual([draft["key"] for draft in report["draft_issues"]], expected)
+        self.assertCountEqual([file.stem for file in (path / "drafts").iterdir()], expected)
+        self.assertTrue((path / "report.md").is_file())
+
+    def test_incomplete_issue_stream_never_spends_or_replaces_previous_report(self):
+        first, _ = self.read_report()
+        original = {file: file.read_bytes() for file in first.rglob("*") if file.is_file()}
+        self.commands.clear()
+        run_command = self.run_command
+
+        def incomplete_gh(command, **kwargs):
+            completed = run_command(command, **kwargs)
+            if Path(command[0]).name == "gh":
+                # A complete first record is not enough to establish that all
+                # open issues were fetched; the following record is truncated.
+                completed.stdout = (json.dumps({"title": "Access the archive", "body": None})
+                                    + '\n{"title": "Tool gap: offline')
+            return completed
+
+        with mock.patch.object(self, "run_command", side_effect=incomplete_gh):
+            status, out, err = self.run_harness()
+
+        self.assertEqual(status, 1)
+        self.assertEqual(out, "")
+        self.assertIn("tool-fit:", err)
+        self.assertEqual([Path(command[0]).name for command, _ in self.commands], ["gh"])
+        self.assertEqual(list(self.output.iterdir()), [first])
+        self.assertEqual({file: file.read_bytes() for file in first.rglob("*") if file.is_file()},
+                         original)
+
     def test_issue_template_comment_does_not_suppress_new_gap(self):
         self.issues = [{
             "title": "Design archive discussion",
