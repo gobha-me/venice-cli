@@ -187,6 +187,38 @@ class TestToolFitChat(unittest.TestCase):
                 for command, note in notes.items():
                     self.assertIn(f"For `{command}`, {note}", system_message.splitlines())
 
+    def test_configured_chat_auto_search_and_code_search_are_independent(self):
+        name = "venice_web_search"
+        self.config["defaults"]["chat"]["web_search"] = "auto"
+        for code_search, flags, expected in (
+            (False, (), {"venice chat --tools"}),
+            (True, ("--web-search", "off"), {"venice code"}),
+            (True, (), {"venice chat --tools", "venice code"}),
+            (False, ("--web-search", "off"), set()),
+        ):
+            with self.subTest(code_search=code_search, flags=flags):
+                self.config["defaults"]["code"] = {"web_search": code_search}
+                self.client.post_json.reset_mock()
+
+                rc, out, err = self.run_probe("--no-mcp", *flags)
+
+                self.assertEqual(rc, 0, err)
+                self.client.post_json.assert_called_once()
+                reply = json.loads(out)
+                inventory = reply["tools_by_command"]
+                self.assertEqual({command for command, tools in inventory.items()
+                                  if name in tools}, expected)
+                self.assertEqual(set(reply["tool_notes_by_command"]), expected)
+                self.assertEqual(name in reply["tools"], bool(expected))
+                payload = self.client.post_json.call_args.args[1]
+                names = [row["function"]["name"] for row in payload["tools"]]
+                self.assertEqual(names.count(name), int(bool(expected)))
+                self.assertEqual(payload["tool_choice"], "none")
+                self.assertEqual(payload["venice_parameters"]["enable_web_search"], "off")
+                if "venice chat --tools" in expected:
+                    self.assertIn("--web-search auto",
+                                  reply["tool_notes_by_command"]["venice chat --tools"])
+
     def test_code_search_can_use_separate_search_capable_model(self):
         self.capabilities["supportsWebSearch"] = False
         self.client.get_json.return_value["data"].append({
