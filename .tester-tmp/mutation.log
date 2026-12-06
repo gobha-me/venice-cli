@@ -1,0 +1,215 @@
+test_partially_corrupt_transcript_is_rejected_even_with_valid_messages (tests.test_sessions_errors.SessionsErrorTests.test_partially_corrupt_transcript_is_rejected_even_with_valid_messages) ... 
+  test_partially_corrupt_transcript_is_rejected_even_with_valid_messages (tests.test_sessions_errors.SessionsErrorTests.test_partially_corrupt_transcript_is_rejected_even_with_valid_messages) (messages=[{'role': 'user', 'content': 'valid message'}, {'content': 'missing role'}], args=('show', '20261206T013753-2e7355'), check='diagnostic') ... FAIL
+  test_partially_corrupt_transcript_is_rejected_even_with_valid_messages (tests.test_sessions_errors.SessionsErrorTests.test_partially_corrupt_transcript_is_rejected_even_with_valid_messages) (messages=[{'role': 'user', 'content': 'valid message'}, {'content': 'missing role'}], args=('ls',), check='diagnostic') ... FAIL
+  test_partially_corrupt_transcript_is_rejected_even_with_valid_messages (tests.test_sessions_errors.SessionsErrorTests.test_partially_corrupt_transcript_is_rejected_even_with_valid_messages) (messages=[{'role': 'user', 'content': 'valid message'}, {'content': 'missing role'}], args=('ls', '--json'), check='diagnostic') ... FAIL
+  test_partially_corrupt_transcript_is_rejected_even_with_valid_messages (tests.test_sessions_errors.SessionsErrorTests.test_partially_corrupt_transcript_is_rejected_even_with_valid_messages) (messages=[{'role': 'user', 'content': 'valid message'}, {'content': 'missing role'}], args=('send', 'latest', 'do not queue this'), check='diagnostic') ... FAIL
+  test_partially_corrupt_transcript_is_rejected_even_with_valid_messages (tests.test_sessions_errors.SessionsErrorTests.test_partially_corrupt_transcript_is_rejected_even_with_valid_messages) (messages=[{'role': 'user', 'content': 'valid message'}, {'content': 'missing role'}], args=('send', 'latest', 'do not queue this'), check='store contents') ... FAIL
+  test_partially_corrupt_transcript_is_rejected_even_with_valid_messages (tests.test_sessions_errors.SessionsErrorTests.test_partially_corrupt_transcript_is_rejected_even_with_valid_messages) (messages=[{'content': 'missing role'}, {'role': 'user', 'content': 'valid message'}], args=('show', '20261206T013753-2e7355'), check='diagnostic') ... FAIL
+  test_partially_corrupt_transcript_is_rejected_even_with_valid_messages (tests.test_sessions_errors.SessionsErrorTests.test_partially_corrupt_transcript_is_rejected_even_with_valid_messages) (messages=[{'content': 'missing role'}, {'role': 'user', 'content': 'valid message'}], args=('ls',), check='diagnostic') ... FAIL
+  test_partially_corrupt_transcript_is_rejected_even_with_valid_messages (tests.test_sessions_errors.SessionsErrorTests.test_partially_corrupt_transcript_is_rejected_even_with_valid_messages) (messages=[{'content': 'missing role'}, {'role': 'user', 'content': 'valid message'}], args=('ls', '--json'), check='diagnostic') ... FAIL
+  test_partially_corrupt_transcript_is_rejected_even_with_valid_messages (tests.test_sessions_errors.SessionsErrorTests.test_partially_corrupt_transcript_is_rejected_even_with_valid_messages) (messages=[{'content': 'missing role'}, {'role': 'user', 'content': 'valid message'}], args=('send', 'latest', 'do not queue this'), check='diagnostic') ... FAIL
+  test_partially_corrupt_transcript_is_rejected_even_with_valid_messages (tests.test_sessions_errors.SessionsErrorTests.test_partially_corrupt_transcript_is_rejected_even_with_valid_messages) (messages=[{'content': 'missing role'}, {'role': 'user', 'content': 'valid message'}], args=('send', 'latest', 'do not queue this'), check='store contents') ... FAIL
+
+======================================================================
+FAIL: test_partially_corrupt_transcript_is_rejected_even_with_valid_messages (tests.test_sessions_errors.SessionsErrorTests.test_partially_corrupt_transcript_is_rejected_even_with_valid_messages) (messages=[{'role': 'user', 'content': 'valid message'}, {'content': 'missing role'}], args=('show', '20261206T013753-2e7355'), check='diagnostic')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/scratch/codex-burn/d2-c-20261127/item.gpMA/t/repo/tests/test_sessions_errors.py", line 1306, in test_partially_corrupt_transcript_is_rejected_even_with_valid_messages
+    self.assertEqual(self._run(*args), expected)
+AssertionError: Tuples differ: (0, 'id:      20261206T013753-2e7355\ncomm[159 chars], '') != (1, '', 'sessions: transcript must be a JS[25 chars]s\n')
+
+First differing element 0:
+0
+1
+
++ (1, '', 'sessions: transcript must be a JSON list of message objects\n')
+- (0,
+-  'id:      20261206T013753-2e7355\n'
+-  'command: code\n'
+-  'created: 2026-12-06T01:37:53.925932+00:00\n'
+-  'updated: 2026-12-06T01:37:53.925964+00:00\n'
+-  'model:   fixture-model\n'
+-  'messages: 2\n'
+-  '  by role: ?=1, user=1\n',
+-  '')
+
+======================================================================
+FAIL: test_partially_corrupt_transcript_is_rejected_even_with_valid_messages (tests.test_sessions_errors.SessionsErrorTests.test_partially_corrupt_transcript_is_rejected_even_with_valid_messages) (messages=[{'role': 'user', 'content': 'valid message'}, {'content': 'missing role'}], args=('ls',), check='diagnostic')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/scratch/codex-burn/d2-c-20261127/item.gpMA/t/repo/tests/test_sessions_errors.py", line 1306, in test_partially_corrupt_transcript_is_rejected_even_with_valid_messages
+    self.assertEqual(self._run(*args), expected)
+AssertionError: Tuples differ: (0, '20261206T013753-2e7355  [code]  2026-12-0[49 chars], '') != (0, '', 'no saved sessions yet (start `venice [59 chars].\n')
+
+First differing element 1:
+'20261206T013753-2e7355  [code]  2026-12-0[44 chars]el\n'
+''
+
+  (0,
+-  '20261206T013753-2e7355  [code]  2026-12-06T01:37:53.925964+00:00  2 msgs  '
+-  'fixture-model\n',
+-  '')
+?    ^
+
++  '',
+?    ^
+
++  'no saved sessions yet (start `venice chat` or `venice code`; auto-save is on '
++  'unless --ephemeral).\n')
+
+======================================================================
+FAIL: test_partially_corrupt_transcript_is_rejected_even_with_valid_messages (tests.test_sessions_errors.SessionsErrorTests.test_partially_corrupt_transcript_is_rejected_even_with_valid_messages) (messages=[{'role': 'user', 'content': 'valid message'}, {'content': 'missing role'}], args=('ls', '--json'), check='diagnostic')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/scratch/codex-burn/d2-c-20261127/item.gpMA/t/repo/tests/test_sessions_errors.py", line 1306, in test_partially_corrupt_transcript_is_rejected_even_with_valid_messages
+    self.assertEqual(self._run(*args), expected)
+AssertionError: Tuples differ: (0, '[\n  {\n    "id": "20261206T013753-2e7355"[157 chars], '') != (0, '[]\n', '')
+
+First differing element 1:
+'[\n  {\n    "id": "20261206T013753-2e7355"[152 chars]n]\n'
+'[]\n'
+
++ (0, '[]\n', '')
+- (0,
+-  '[\n'
+-  '  {\n'
+-  '    "id": "20261206T013753-2e7355",\n'
+-  '    "command": "code",\n'
+-  '    "updated": "2026-12-06T01:37:53.925964+00:00",\n'
+-  '    "messages": 2,\n'
+-  '    "model": "fixture-model",\n'
+-  '    "pending": 0\n'
+-  '  }\n'
+-  ']\n',
+-  '')
+
+======================================================================
+FAIL: test_partially_corrupt_transcript_is_rejected_even_with_valid_messages (tests.test_sessions_errors.SessionsErrorTests.test_partially_corrupt_transcript_is_rejected_even_with_valid_messages) (messages=[{'role': 'user', 'content': 'valid message'}, {'content': 'missing role'}], args=('send', 'latest', 'do not queue this'), check='diagnostic')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/scratch/codex-burn/d2-c-20261127/item.gpMA/t/repo/tests/test_sessions_errors.py", line 1306, in test_partially_corrupt_transcript_is_rejected_even_with_valid_messages
+    self.assertEqual(self._run(*args), expected)
+AssertionError: Tuples differ: (0, '', 'queued steering message for sessi[36 chars])\n') != (1, '', 'sessions: no code session to stee[23 chars].\n')
+
+First differing element 0:
+0
+1
+
++ (1, '', 'sessions: no code session to steer (start `venice code`).\n')
+- (0,
+-  '',
+-  'queued steering message for session 20261206T013753-2e7355 (1 pending)\n')
+
+======================================================================
+FAIL: test_partially_corrupt_transcript_is_rejected_even_with_valid_messages (tests.test_sessions_errors.SessionsErrorTests.test_partially_corrupt_transcript_is_rejected_even_with_valid_messages) (messages=[{'role': 'user', 'content': 'valid message'}, {'content': 'missing role'}], args=('send', 'latest', 'do not queue this'), check='store contents')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/scratch/codex-burn/d2-c-20261127/item.gpMA/t/repo/tests/test_sessions_errors.py", line 1308, in test_partially_corrupt_transcript_is_rejected_even_with_valid_messages
+    self.assertEqual(self._snapshot(), before)
+AssertionError: {'202[502 chars] 0}'), '20261206T013753-2e7355': (448, None), [138 chars]is')} != {'202[502 chars] 0}')}
+Diff is 1698 characters long. Set self.maxDiff to None to see it.
+
+======================================================================
+FAIL: test_partially_corrupt_transcript_is_rejected_even_with_valid_messages (tests.test_sessions_errors.SessionsErrorTests.test_partially_corrupt_transcript_is_rejected_even_with_valid_messages) (messages=[{'content': 'missing role'}, {'role': 'user', 'content': 'valid message'}], args=('show', '20261206T013753-2e7355'), check='diagnostic')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/scratch/codex-burn/d2-c-20261127/item.gpMA/t/repo/tests/test_sessions_errors.py", line 1306, in test_partially_corrupt_transcript_is_rejected_even_with_valid_messages
+    self.assertEqual(self._run(*args), expected)
+AssertionError: Tuples differ: (0, 'id:      20261206T013753-2e7355\ncomm[178 chars], '') != (1, '', 'sessions: transcript must be a JS[25 chars]s\n')
+
+First differing element 0:
+0
+1
+
++ (1, '', 'sessions: transcript must be a JSON list of message objects\n')
+- (0,
+-  'id:      20261206T013753-2e7355\n'
+-  'command: code\n'
+-  'created: 2026-12-06T01:37:53.925932+00:00\n'
+-  'updated: 2026-12-06T01:37:53.925964+00:00\n'
+-  'model:   fixture-model\n'
+-  'messages: 2\n'
+-  '  by role: ?=1, user=1\n'
+-  'pending steers: 1\n',
+-  '')
+
+======================================================================
+FAIL: test_partially_corrupt_transcript_is_rejected_even_with_valid_messages (tests.test_sessions_errors.SessionsErrorTests.test_partially_corrupt_transcript_is_rejected_even_with_valid_messages) (messages=[{'content': 'missing role'}, {'role': 'user', 'content': 'valid message'}], args=('ls',), check='diagnostic')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/scratch/codex-burn/d2-c-20261127/item.gpMA/t/repo/tests/test_sessions_errors.py", line 1306, in test_partially_corrupt_transcript_is_rejected_even_with_valid_messages
+    self.assertEqual(self._run(*args), expected)
+AssertionError: Tuples differ: (0, '20261206T013753-2e7355  [code]  2026-12-0[62 chars], '') != (0, '', 'no saved sessions yet (start `venice [59 chars].\n')
+
+First differing element 1:
+'20261206T013753-2e7355  [code]  2026-12-0[57 chars]g)\n'
+''
+
+  (0,
+-  '20261206T013753-2e7355  [code]  2026-12-06T01:37:53.925964+00:00  2 msgs  '
+-  'fixture-model  (1 pending)\n',
+-  '')
+?    ^
+
++  '',
+?    ^
+
++  'no saved sessions yet (start `venice chat` or `venice code`; auto-save is on '
++  'unless --ephemeral).\n')
+
+======================================================================
+FAIL: test_partially_corrupt_transcript_is_rejected_even_with_valid_messages (tests.test_sessions_errors.SessionsErrorTests.test_partially_corrupt_transcript_is_rejected_even_with_valid_messages) (messages=[{'content': 'missing role'}, {'role': 'user', 'content': 'valid message'}], args=('ls', '--json'), check='diagnostic')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/scratch/codex-burn/d2-c-20261127/item.gpMA/t/repo/tests/test_sessions_errors.py", line 1306, in test_partially_corrupt_transcript_is_rejected_even_with_valid_messages
+    self.assertEqual(self._run(*args), expected)
+AssertionError: Tuples differ: (0, '[\n  {\n    "id": "20261206T013753-2e7355"[157 chars], '') != (0, '[]\n', '')
+
+First differing element 1:
+'[\n  {\n    "id": "20261206T013753-2e7355"[152 chars]n]\n'
+'[]\n'
+
++ (0, '[]\n', '')
+- (0,
+-  '[\n'
+-  '  {\n'
+-  '    "id": "20261206T013753-2e7355",\n'
+-  '    "command": "code",\n'
+-  '    "updated": "2026-12-06T01:37:53.925964+00:00",\n'
+-  '    "messages": 2,\n'
+-  '    "model": "fixture-model",\n'
+-  '    "pending": 1\n'
+-  '  }\n'
+-  ']\n',
+-  '')
+
+======================================================================
+FAIL: test_partially_corrupt_transcript_is_rejected_even_with_valid_messages (tests.test_sessions_errors.SessionsErrorTests.test_partially_corrupt_transcript_is_rejected_even_with_valid_messages) (messages=[{'content': 'missing role'}, {'role': 'user', 'content': 'valid message'}], args=('send', 'latest', 'do not queue this'), check='diagnostic')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/scratch/codex-burn/d2-c-20261127/item.gpMA/t/repo/tests/test_sessions_errors.py", line 1306, in test_partially_corrupt_transcript_is_rejected_even_with_valid_messages
+    self.assertEqual(self._run(*args), expected)
+AssertionError: Tuples differ: (0, '', 'queued steering message for sessi[36 chars])\n') != (1, '', 'sessions: no code session to stee[23 chars].\n')
+
+First differing element 0:
+0
+1
+
++ (1, '', 'sessions: no code session to steer (start `venice code`).\n')
+- (0,
+-  '',
+-  'queued steering message for session 20261206T013753-2e7355 (2 pending)\n')
+
+======================================================================
+FAIL: test_partially_corrupt_transcript_is_rejected_even_with_valid_messages (tests.test_sessions_errors.SessionsErrorTests.test_partially_corrupt_transcript_is_rejected_even_with_valid_messages) (messages=[{'content': 'missing role'}, {'role': 'user', 'content': 'valid message'}], args=('send', 'latest', 'do not queue this'), check='store contents')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/scratch/codex-burn/d2-c-20261127/item.gpMA/t/repo/tests/test_sessions_errors.py", line 1308, in test_partially_corrupt_transcript_is_rejected_even_with_valid_messages
+    self.assertEqual(self._snapshot(), before)
+AssertionError: {'202[639 chars]753.989448-c43673.msg': (384, b'do not queue t[98 chars]is')} != {'202[639 chars]753.958775-734ede.msg': (384, b'do not queue this')}
+Diff is 1833 characters long. Set self.maxDiff to None to see it.
+
+----------------------------------------------------------------------
+Ran 1 test in 0.502s
+
+FAILED (failures=10)
