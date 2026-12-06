@@ -288,6 +288,38 @@ class TestToolFitBudget(unittest.TestCase):
         self.assertEqual(output, "")
         self.assertTrue(error)
 
+    def test_conflicting_context_limits_cannot_certify_the_run_cap(self):
+        client = VeniceClient("test-fake-key", base_url="https://venice.example.test")
+        self.build_client.return_value = client
+        original = json.dumps(self.client.get_json.return_value)
+        completion = json.dumps(self.client.post_json.return_value).encode("utf-8")
+
+        # The ordinary 32,768-token context fits a $0.22 cap; the larger
+        # 65,536-token context would cost up to $0.344064 for the same request.
+        # Conflicting context lengths must not be resolved by JSON key order.
+        for first, second in ((65536, 32768), (32768, 65536)):
+            with self.subTest(first=first, second=second):
+                catalog = original.replace(
+                    '"availableContextTokens": 32768',
+                    f'"availableContextTokens": {first}, "availableContextTokens": {second}',
+                ).encode("utf-8")
+
+                def request(method, path, **kwargs):
+                    if (method, path) == ("GET", "/models"):
+                        return 200, "application/json", catalog
+                    return 200, "application/json", completion
+
+                with mock.patch.object(client, "request", side_effect=request) as transport:
+                    status, output, error = self.invoke(
+                        "--max-spend", "0.22", "--max-tokens", "4096",
+                    )
+
+                self.assertEqual([call.args for call in transport.call_args_list],
+                                 [("GET", "/models")])
+                self.assertNotEqual(status, 0)
+                self.assertEqual(output, "")
+                self.assertTrue(error)
+
     def test_conflicting_entries_for_model_cannot_bypass_cap(self):
         catalog = self.client.get_json.return_value["data"]
         standard = catalog[0]

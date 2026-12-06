@@ -607,6 +607,11 @@ class TestToolFitChat(unittest.TestCase):
             ("function_call", {
                 "function_call": {"name": "docs_find", "arguments": '{"query":"onboarding"}'},
             }),
+            # An explicit legacy invocation is not a text-only assessment,
+            # even if a provider incorrectly labels the choice as "stop".
+            ("stop", {
+                "function_call": {"name": "docs_find", "arguments": '{"query":"onboarding"}'},
+            }),
         ):
             with self.subTest(finish_reason=finish_reason):
                 self.client.post_json.reset_mock()
@@ -717,6 +722,31 @@ class TestToolFitChat(unittest.TestCase):
                 self.assertNotEqual(rc, 0)
                 self.assertEqual(out, "")
                 self.assertIn("one-shot message", err)
+
+    def test_rejects_saved_session_modes_without_spending_or_saving(self):
+        # A tool-fit assessment is one-shot, not a conversation continuation.
+        # A saved transcript must never become additional paid probe context.
+        with tempfile.TemporaryDirectory(dir=Path.cwd()) as workspace:
+            transcript = Path(workspace) / "transcript.json"
+            messages = [{"role": "user", "content": "Previous unrelated task."}]
+            transcript.write_text(json.dumps(messages), encoding="utf-8")
+            original = transcript.read_bytes()
+            session = chat._session.new_session("chat", messages=messages)
+
+            with mock.patch.object(chat._session, "most_recent", return_value=session), \
+                    mock.patch.object(chat._session, "save") as save:
+                for options in (("--resume", str(transcript)), ("--continue",)):
+                    with self.subTest(options=options):
+                        rc, out, err = self.run_probe(*options)
+
+                        self.assertNotEqual(rc, 0)
+                        self.assertEqual(out, "")
+                        self.assertIn("one-shot message", err)
+                        self.build_client.assert_not_called()
+                        self.attach.assert_not_called()
+                        self.client.post_json.assert_not_called()
+                        save.assert_not_called()
+                        self.assertEqual(transcript.read_bytes(), original)
 
     def test_rejects_blank_positional_message_before_authentication(self):
         rc, out, err = self.run_probe("--no-mcp", message=" \t ")
