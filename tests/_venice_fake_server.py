@@ -105,6 +105,7 @@ class FakeVenice:
         self.requests = []  # [{"method", "path", "query", "body", "has_auth"}]
         self._chat = collections.deque()
         self._model_overrides = {}
+        self.response_headers = {}
         self._next_tool_call_id = 0
         self._httpd = None
         self._thread = None
@@ -314,6 +315,8 @@ def _make_handler(api: FakeVenice):
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(raw)))
             self.send_header("Connection", "close")
+            for name, value in api.response_headers.items():
+                self.send_header(name, value)
             self.end_headers()
             self.wfile.write(raw)
 
@@ -388,6 +391,8 @@ def _make_handler(api: FakeVenice):
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Cache-Control", "no-cache")
             self.send_header("Connection", "close")
+            for name, value in api.response_headers.items():
+                self.send_header(name, value)
             self.end_headers()
 
             def frame(choices, usage=None):
