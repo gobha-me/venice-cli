@@ -107,3 +107,34 @@ class TestChatAttachments(_NoProxyCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(list(self.sessions.glob("*.json")))
         self.assertFalse(trace.exists())
+
+    def test_manual_compaction_preserves_earlier_native_attachment(self):
+        self.api.reply("first")
+        self.api.reply("second")
+        self.api.reply("compact summary")
+        self.api.reply("after")
+        result = self.run_cli("-i", "look", "--image", str(self.image), "--model", VISION,
+                              stdin="next\n/compact 1\nafter\n/exit\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        first, second, summary, final = self.api.bodies("/chat/completions")
+        image_message = first["messages"][-1]
+        self.assertIn(image_message, second["messages"])
+        self.assertNotIn(DATA_URL, json.dumps(summary))
+        self.assertIn(image_message, final["messages"])
+        saved = list(self.sessions.glob("*.json"))[0]
+        self.assertIn(image_message, json.loads(saved.read_text())["messages"])
+        self.assertNotIn(DATA_URL, result.stderr + result.stdout)
+
+    def test_auto_compaction_keeps_attachments(self):
+        self.api.reply_usage({}, prompt_tokens=1000)
+        self.api.reply_usage({}, prompt_tokens=1000)
+        self.api.reply("summary")
+        self.api.reply("third")
+        result = self.run_cli("-i", "look", "--image", str(self.image), "--model", VISION,
+                              "--auto-compact", "--compact-threshold", "10",
+                              "--compact-keep-turns", "1", stdin="next\nthird\n/exit\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = self.api.bodies("/chat/completions")
+        self.assertGreaterEqual(len(calls), 4)
+        first = calls[0]["messages"][-1]
+        self.assertIn(first, calls[-1]["messages"])
