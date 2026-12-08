@@ -298,6 +298,7 @@ class VeniceClient:
                         0, url, f"unsupported video content type: {ctype_base or '(missing)'}"
                     )
                 raw_length = resp.headers.get("Content-Length")
+                declared: Optional[int] = None
                 if raw_length:
                     try:
                         declared = int(raw_length)
@@ -338,6 +339,10 @@ class VeniceClient:
                             out.write(chunk)
                         if total == 0:
                             raise VeniceAPIError(0, url, "video download was empty")
+                        if declared is not None and total != declared:
+                            raise VeniceAPIError(
+                                0, url, "incomplete video download (Content-Length mismatch)"
+                            )
                         out.flush()
                         os.fsync(out.fileno())
                 except Exception:
