@@ -1,6 +1,8 @@
 """Unit tests for `venice image` (mocks urlopen)."""
 import argparse
 import base64
+import contextlib
+import io
 import json
 import os
 import tempfile
@@ -324,6 +326,69 @@ class TestImageFlow(unittest.TestCase):
         self.assertTrue(Path("fire-dragon.png").exists())
         # second line has no explicit name -> slug of first ~4 words.
         self.assertTrue(Path("an-ancient-stone-golem.png").exists())
+
+    def test_batch_collision_keeps_distinct_images_and_sidecars(self):
+        from venice.commands import image
+
+        cases = (
+            (("card", "card", "card-2"), ("card", "card-3", "card-2")),
+            (("card", "card-2", "card"), ("card", "card-2", "card-3")),
+            (("card", "card", "card-4"), ("card", "card-2", "card-4")),
+            (("card", "card", "card-2", "card-3"),
+             ("card", "card-4", "card-2", "card-3")),
+        )
+        for case, (slugs, expected_bases) in enumerate(cases):
+            for variants in (1, 3):
+                with self.subTest(slugs=slugs, variants=variants):
+                    output = Path(self.tmp.name) / f"case-{case}-{variants}"
+                    output.mkdir()
+                    batch = output / "prompts.tsv"
+                    prompts = [f"Prompt {i}" for i in range(len(slugs))]
+                    batch.write_text("".join(
+                        f"{slug}\t{prompt}\n" for slug, prompt in zip(slugs, prompts)
+                    ), encoding="utf-8")
+                    expected = {}
+                    sidecars = {}
+                    for base, prompt in zip(expected_bases, prompts):
+                        for i in range(1, variants + 1):
+                            stem = base if variants == 1 else f"{base}-{i}"
+                            expected[stem + ".png"] = f"{prompt}:{i}".encode()
+                            if i == 1:
+                                sidecars[stem + ".json"] = prompt
+                    calls = []
+
+                    def fake_urlopen(req, timeout=None):
+                        if req.full_url.endswith("/models?type=image"):
+                            return FakeResp(200, _image_models_payload(), "application/json")
+                        self.assertTrue(req.full_url.endswith("/image/generate"))
+                        body = json.loads(req.data)
+                        prompt = body["prompt"]
+                        calls.append(prompt)
+                        images = [base64.b64encode(f"{prompt}:{i}".encode()).decode()
+                                  for i in range(1, variants + 1)]
+                        return FakeResp(200, json.dumps({"images": images}).encode(),
+                                        "application/json")
+
+                    args = dict(prompt=None, from_file=batch, output=output,
+                                variants=variants, save_json=True)
+                    with mock.patch.dict(os.environ, {"VENICE_API_KEY": "test-fake-key"}), \
+                         mock.patch("venice.client.urllib.request.urlopen", fake_urlopen):
+                        stderr = io.StringIO()
+                        with contextlib.redirect_stderr(stderr):
+                            rc = image._run(_build_args(**args, dry_run=True))
+                        self.assertEqual(rc, 0)
+                        self.assertEqual(calls, [])
+                        planned = [Path(line.removeprefix("would write: ")).name
+                                   for line in stderr.getvalue().splitlines()
+                                   if line.startswith("would write: ")]
+                        self.assertEqual(list(output.glob("*.png")), [])
+                        self.assertEqual(image._run(_build_args(**args)), 0)
+                    self.assertEqual(calls, prompts)
+                    self.assertEqual({p.name: p.read_bytes() for p in output.glob("*.png")},
+                                     expected)
+                    self.assertEqual({p.name: json.loads(p.read_text())["prompt"]
+                                      for p in output.glob("*.json")}, sidecars)
+                    self.assertEqual(planned, list(expected))
 
     def test_body_includes_passthrough_params(self):
         from venice.commands import image
