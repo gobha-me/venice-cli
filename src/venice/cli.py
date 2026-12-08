@@ -3,7 +3,7 @@ import argparse
 import os
 import sys
 
-from . import __version__, _response_meta
+from . import __version__, _response_meta, _trace_http
 from .commands import register_all
 
 
@@ -15,8 +15,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--version", action="version", version=f"venice {__version__}")
     p.add_argument("--show-headers", action="store_true",
                    help="Print allowlisted Venice response metadata to stderr.")
+    p.add_argument("--trace-api", metavar="FILE", help="Append redacted API JSONL records.")
     sub = p.add_subparsers(dest="command", metavar="COMMAND")
     register_all(sub)
+    for child in sub.choices.values():
+        child.add_argument("--trace-api", metavar="FILE", default=argparse.SUPPRESS,
+                           help="Append redacted API JSONL records.")
     return p
 
 
@@ -28,6 +32,7 @@ def main(argv=None) -> int:
         parser.print_help(sys.stderr)
         return 2
     show_token = _response_meta._show.set(args.show_headers)
+    trace_token = _trace_http.configure(args.trace_api, getattr(args, "ephemeral", False))
     try:
         try:
             code = int(handler(args) or 0)
@@ -55,6 +60,7 @@ def main(argv=None) -> int:
         return 141  # 128 + SIGPIPE
     finally:
         _response_meta._show.reset(show_token)
+        _trace_http.reset(trace_token)
 
 
 if __name__ == "__main__":

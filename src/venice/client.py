@@ -9,6 +9,7 @@ import json
 import math
 import os
 import socket
+import sys
 import tempfile
 import time
 import urllib.error
@@ -18,7 +19,7 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Callable, Optional, Tuple, Union
 
-from . import __version__, _deadline, _egress, _numeric, _redact, _response_meta, config
+from . import __version__, _deadline, _egress, _numeric, _redact, _response_meta, _trace_http, config
 
 
 VIDEO_DOWNLOAD_MAX_BYTES = 512 * 1024 * 1024
@@ -81,6 +82,7 @@ class VeniceClient:
         self.base_url = (base_url or config.DEFAULT_BASE_URL).rstrip("/")
         self.timeout = timeout
         self.user_agent = user_agent
+        self.trace_path = _trace_http.path_for_client()
         self._last_meta = ContextVar("venice_client_meta", default=None)
 
     @property
@@ -131,10 +133,17 @@ class VeniceClient:
         req.add_unredirected_header(
             "Authorization", f"Bearer {self.api_key}"
         )
+        trace = (_trace_http.Call(self.trace_path, self.api_key, method, path,
+                                 {"body": json_body, "params": params,
+                                  "multipart": multipart is not None})
+                 if self.trace_path else None)
+        trace_status, trace_ctype, trace_raw = 0, "", None
         try:
             with urllib.request.urlopen(req, timeout=_deadline.io_timeout(self.timeout)) as resp:
                 self.last_meta = _response_meta.capture(resp.headers, self.api_key)
                 ctype = resp.headers.get("Content-Type", "")
+                trace_status = getattr(resp, "status", 200)
+                trace_ctype = ctype
                 if on_line is not None and _content_type_base(ctype) == "text/event-stream":
                     lines = []
                     for line in resp:
@@ -143,8 +152,8 @@ class VeniceClient:
                     body = b"".join(lines)
                 else:
                     body = resp.read()
-                status = getattr(resp, "status", 200)
-                return status, ctype, body
+                trace_raw = body
+                return trace_status, ctype, body
         except urllib.error.HTTPError as e:
             self.last_meta = _response_meta.capture(e.headers, self.api_key)
             err_body = b""
@@ -157,6 +166,7 @@ class VeniceClient:
                 err_ctype = e.headers.get("Content-Type", "")
             except Exception:
                 pass
+            trace_status, trace_ctype, trace_raw = e.code, err_ctype, err_body
             self._raise_api_error(e.code, url, err_body, err_ctype)
         except urllib.error.URLError as e:
             if isinstance(e.reason, (TimeoutError, socket.timeout)):
@@ -168,6 +178,11 @@ class VeniceClient:
             raise VeniceAPIError(0, url, "request timed out") from None
         except OSError as e:
             raise VeniceAPIError(0, url, _redact.redact_text(f"connection error: {e}", self.api_key)) from None
+        finally:
+            if trace is not None:
+                active_error = sys.exc_info()[1]
+                error = type(active_error).__name__ if active_error is not None else None
+                trace.finish(trace_status, self.last_meta, trace_ctype, trace_raw, error)
 
     def post_json(self, path: str, body: dict) -> dict:
         status, ctype, raw = self.request("POST", path, json_body=body)

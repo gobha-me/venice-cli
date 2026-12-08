@@ -493,7 +493,7 @@ def _surface(section, argv, cli_only=(), masked=()):
     return {
         "section": section,
         "argv": argv,
-        "cli_only": frozenset(cli_only),
+        "cli_only": frozenset(cli_only) | {"trace_api"},
         "masked": frozenset(masked),
     }
 
@@ -594,6 +594,7 @@ _NO_CONFIG_COMMANDS = frozenset({
 _CLI_ONLY_REASONS = {
     # Output/presentation modes.
     "json": "per-invocation output mode",
+    "trace_api": "one-run private API diagnostics",
     "format": "per-transcription output mode",
     "language": "per-transcription language hint",
     "timestamps": "per-transcription timing request",
