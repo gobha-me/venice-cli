@@ -623,6 +623,24 @@ class TestVeniceClient(unittest.TestCase):
                 opened.assert_called_once()
                 sleep.assert_not_called()
 
+    def test_audio_poll_timeout_keeps_retry_hint_and_exit_code(self):
+        from venice.commands import _audio
+
+        stderr = io.StringIO()
+        with mock.patch("venice.client.urllib.request.urlopen",
+                        return_value=FakeResp(200, b'{"status":"PROCESSING"}')) as opened, \
+             mock.patch("venice.client.time.sleep") as sleep, \
+             mock.patch("sys.stderr", stderr):
+            rc = _audio.retrieve_and_save(
+                VeniceClient(api_key="test-fake-key"), "model", "queue",
+                None, 1, 0, False, False,
+                name_prefix="venice-sfx", retry_hint="venice sfx-status queue")
+        self.assertEqual(rc, 7)
+        self.assertIn("not ready after 0.0s (last status: 'PROCESSING'); "
+                      "check later with: venice sfx-status queue", stderr.getvalue())
+        opened.assert_called_once()
+        sleep.assert_not_called()
+
     def test_poll_retrieve_treats_unknown_json_status_as_terminal(self):
         c = VeniceClient(api_key="k")
         body = json.dumps({"status": "FAILED", "reason": "infra"}).encode()
