@@ -82,6 +82,22 @@ class TestFakeServerViaClient(_NoProxyCase):
         # The POST body is recorded for later assertions.
         self.assertEqual(self.api.bodies("/image/generate"), [{"prompt": "a cat"}])
 
+    def test_multipart_transport_preserves_binary_file_and_fields(self):
+        audio = b"RIFF\x00WAVE"
+        body = (b'--fixture\r\nContent-Disposition: form-data; name="model"\r\n\r\n'
+                b'fixture-asr\r\n--fixture\r\nContent-Disposition: form-data; '
+                b'name="file"; filename="audio.wav"\r\nContent-Type: audio/wav\r\n\r\n'
+                + audio + b"\r\n--fixture--\r\n")
+        status, ctype, raw = self.client.request(
+            "POST", "/audio/transcriptions",
+            multipart=("multipart/form-data; boundary=fixture", body))
+        self.assertEqual(status, 200)
+        self.assertEqual(ctype, "application/json")
+        self.assertEqual(json.loads(raw)["text"], "hello world")
+        self.assertEqual(self.api.bodies("/audio/transcriptions"),
+                         [{"model": "fixture-asr", "file": audio}])
+        self.assertTrue(self.api.requests[0]["has_auth"])
+
     def test_scripted_cache_usage_is_preserved(self):
         self.api.reply_usage(
             {"cached_tokens": 8000, "provider_extension": {"state": "warm"}},

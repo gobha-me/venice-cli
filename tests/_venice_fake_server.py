@@ -37,6 +37,8 @@ from __future__ import annotations
 
 import base64
 import collections
+import email.policy
+from email.parser import BytesParser
 import json
 import threading
 import urllib.parse
@@ -106,6 +108,9 @@ class FakeVenice:
         self._chat = collections.deque()
         self._model_overrides = {}
         self.response_headers = {}
+        self.transcription = {"text": "hello world", "timestamps": {"word": [
+            {"word": "hello", "start": 0.0, "end": 0.5}]}}
+        self.transcription_status = 200
         self._next_tool_call_id = 0
         self._httpd = None
         self._thread = None
@@ -288,6 +293,15 @@ def _make_handler(api: FakeVenice):
             if not length:
                 return None
             raw = self.rfile.read(length)
+            ctype = self.headers.get("Content-Type", "")
+            if ctype.startswith("multipart/form-data"):
+                msg = BytesParser(policy=email.policy.default).parsebytes(
+                    b"Content-Type: " + ctype.encode("ascii") +
+                    b"\r\nMIME-Version: 1.0\r\n\r\n" + raw)
+                return {part.get_param("name", header="content-disposition"):
+                        part.get_payload(decode=True) if part.get_filename()
+                        else part.get_content().strip()
+                        for part in msg.iter_parts()}
             try:
                 return json.loads(raw.decode("utf-8"))
             except (ValueError, UnicodeDecodeError):
@@ -343,7 +357,20 @@ def _make_handler(api: FakeVenice):
 
         def do_POST(self):  # noqa: N802 - stdlib hook name
             path, _, body = self._dispatch("POST")
-            if path == "/image/generate":
+            if path == "/audio/transcriptions":
+                if api.transcription_status != 200:
+                    self._send_json({"error": {"message": "fixture failure"}},
+                                    status=api.transcription_status)
+                elif body.get("response_format") == "text":
+                    raw = api.transcription["text"].encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/plain")
+                    self.send_header("Content-Length", str(len(raw)))
+                    self.end_headers()
+                    self.wfile.write(raw)
+                else:
+                    self._send_json(api.transcription)
+            elif path == "/image/generate":
                 # Honor `variants` so a multi-variant run writes the number of
                 # files the confirm gate just charged for. `_build_body` omits
                 # the key entirely when it is 1, so that stays the default.
