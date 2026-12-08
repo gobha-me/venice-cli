@@ -23,6 +23,7 @@ from . import (
     secret,
     sessions,
     sfx,
+    transcribe,
     tts,
     upscale,
     video,
@@ -42,6 +43,7 @@ def register_all(subparsers) -> None:
     video.register_status(subparsers)
     chat.register(subparsers)
     tts.register(subparsers)
+    transcribe.register(subparsers)
     image.register(subparsers)
     upscale.register(subparsers)
     bg_remove.register(subparsers)

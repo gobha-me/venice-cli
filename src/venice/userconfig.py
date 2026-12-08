@@ -433,6 +433,7 @@ _GLOBAL_MAP = {
     "loop_crossfade": ("loop_crossfade", _non_negative(_numeric.finite_float)),
 }
 _COMMAND_MAP = {
+    "transcribe": {"model": ("model", str)},
     "chat": {
         "model": ("model", str),
         "system": ("system", str),

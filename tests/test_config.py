@@ -533,6 +533,8 @@ _CONFIG_SURFACES = {
         },
     ),
     "tts": _surface("tts", ["tts", "p"], {"dry_run", "from_file", "stdin"}),
+    "transcribe": _surface("transcribe", ["transcribe", "audio.wav"],
+                           {"dry_run", "format", "json", "language", "timestamps"}),
     "image": _surface(
         "image",
         ["image", "p"],
@@ -592,6 +594,9 @@ _NO_CONFIG_COMMANDS = frozenset({
 _CLI_ONLY_REASONS = {
     # Output/presentation modes.
     "json": "per-invocation output mode",
+    "format": "per-transcription output mode",
+    "language": "per-transcription language hint",
+    "timestamps": "per-transcription timing request",
     "verbose": "per-invocation output detail",
     "stream": "per-invocation output transport",
     "save_json": "per-invocation sidecar output",
