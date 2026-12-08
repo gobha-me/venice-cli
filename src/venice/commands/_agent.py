@@ -3821,6 +3821,29 @@ def finish_stopped(oai, openai, model, messages, base_kwargs, tools, *, budget, 
     """Try one no-tools wrap-up, then fall back to a local summary."""
     reason = _deadline.reason()
     mark = len(messages)
+    # The last tool round may have queued a paid job before the stop. Surface
+    # its already-redacted recovery hint independently of the final model turn:
+    # stdout becomes the JSON final text, even if the wrap-up cannot run.
+    interrupted = []
+    for message in reversed(messages):
+        if message.get("role") == "assistant":
+            break
+        if message.get("role") != "tool" or message.get("name") not in (
+            "venice_sfx", "venice_music", "venice_video",
+        ):
+            continue
+        try:
+            result = json.loads(message["content"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if (
+            isinstance(result, dict) and result.get("interrupted_job") is True
+            and isinstance(result.get("message"), str)
+        ):
+            interrupted.append(result["message"])
+    for hint in reversed(interrupted):
+        print(hint)
+        print(hint, file=sys.stderr)
     messages.append({
         "role": "user",
         "content": (
