@@ -121,6 +121,7 @@ def build_openai(module, client=None, *, base_url=None, api_key=None, verify=Non
     client is not explicitly closed -- fine for a one-shot CLI process that exits
     right after; don't copy this into a long-lived caller without closing it.
     """
+    _response_meta.clear_sdk_meta(client if base_url is None else None)
     extra = {}
     if verify is not None:
         extra["http_client"] = module.DefaultHttpxClient(verify=verify)
@@ -128,7 +129,6 @@ def build_openai(module, client=None, *, base_url=None, api_key=None, verify=Non
         return module.OpenAI(
             api_key=api_key or "not-needed", base_url=base_url, **extra
         )
-    _response_meta.clear_sdk_meta(client)
     extra["http_client"] = module.DefaultHttpxClient(event_hooks={
         "request": [lambda request: _response_meta.clear_sdk_meta(client)],
         "response": [lambda response: _response_meta.capture_sdk(response, client)],

@@ -21,7 +21,7 @@ import json
 import os
 import sys
 
-from .. import auth, config, userconfig
+from .. import _response_meta, auth, config, userconfig
 from ..client import build_client_from_auth
 from . import _models, _openai
 
@@ -257,8 +257,10 @@ def _run(args) -> int:
     except openai.OpenAIError as e:
         return _openai.status_to_exit(openai, e, "embed")
 
+    meta = _response_meta.take_sdk_meta()
     if args.json:
-        json.dump(resp.model_dump(), sys.stdout, indent=2, default=str)
+        json.dump(_response_meta.attach(resp.model_dump(), meta),
+                  sys.stdout, indent=2, default=str)
         sys.stdout.write("\n")
         return 0
 

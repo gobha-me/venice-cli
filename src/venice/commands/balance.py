@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import sys
 
-from .. import _numeric, auth, userconfig
+from .. import _numeric, _response_meta, auth, userconfig
 from ..billing import SPEND_ORDER, fetch_balance, format_balance_breakdown, format_usd
 from ..client import VeniceAPIError
 
@@ -80,7 +80,7 @@ def _run(args) -> int:
 
     if args.json:
         json.dump(
-            {
+            _response_meta.attach({
                 "USD": usd,
                 "DIEM": diem,
                 "total_usd_equiv": total,
@@ -93,7 +93,7 @@ def _run(args) -> int:
                     "BUNDLED_CREDITS": "monthly bundle; drains before USD cash; not exposed via inference key",
                     "VCU": "tier compute units; not exposed via inference key",
                 },
-            },
+            }, getattr(client, "last_meta", None)),
             sys.stdout,
             indent=2,
             allow_nan=False,

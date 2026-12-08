@@ -2357,7 +2357,14 @@ The player list (`paplay` -> `aplay` -> `ffplay` -> `mpg123` -> `play`
 | `VENICE_MCP_MEDIA_MCP_READ_MAX_BYTES` | maximum object returned inline by MCP `resources/read` (default `33554432`) |
 | `VENICE_MCP_REMOTE_MAX_SPEND` | hard known-price ceiling for one remote media call (default `0.10`) |
 | `VENICE_MCP_REMOTE_ALLOW_DYNAMIC_SPEND` | explicitly enable unknown-price remote media tools (default false; ceiling must be at least `10`) |
-| `VENICE_USAGE_RAW` | set to `1`/`true`/`yes`/`on` to echo each API response's raw `usage` block to **stderr** as one `usage-raw: {...}` line (diagnostic; stdout stays machine-readable) |
+| `VENICE_USAGE_RAW` | set to `1`/`true`/`yes`/`on` to echo each API response's raw `usage` block to **stderr** as one `usage-raw: {...}` line with `usage` and `venice_meta` from real Venice responses (diagnostic; stdout stays machine-readable) |
+
+Venice response metadata appears as `venice_meta` in chat, code, embed,
+review and balance JSON objects and per-call usage rows. Unknown headers are
+JSON null, not zero. Use `venice --show-headers COMMAND ...` to see each
+response's allowlisted headers on stderr, including commands whose existing JSON
+output is an array. Deprecated/replacement models warn on stderr even without
+the flag.
 
 ## Commands at a glance
 

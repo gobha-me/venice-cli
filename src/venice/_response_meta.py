@@ -1,6 +1,7 @@
 """Allowlisted public Venice response metadata (not request headers)."""
 from __future__ import annotations
 
+import json
 import sys
 from contextvars import ContextVar
 
@@ -18,6 +19,7 @@ _LIMITS = tuple(
 )
 _BALANCES = ("x-venice-balance-diem", "x-venice-balance-usd")
 _DEPRECATED = "x-venice-deprecated"
+_show: ContextVar = ContextVar("venice_show_headers", default=False)
 _sdk_meta: ContextVar = ContextVar("venice_sdk_response_meta", default=None)
 
 
@@ -52,6 +54,8 @@ def capture(headers, key: str) -> dict:
     if meta[_DEPRECATED] or replacement or warning:
         detail = f"; replacement: {replacement}" if replacement else ""
         print(f"venice: warning: deprecated model{detail}", file=sys.stderr)
+    if _show.get():
+        print("venice-meta: " + json.dumps(meta, sort_keys=True), file=sys.stderr)
     return meta
 
 
@@ -69,3 +73,18 @@ def capture_sdk(response, client):
     meta = capture(response.headers, client.api_key)
     client.last_meta = meta
     _sdk_meta.set(meta)
+
+
+def take_sdk_meta():
+    meta = sdk_meta()
+    clear_sdk_meta()
+    return meta
+
+
+def attach(doc, meta):
+    return {**doc, "venice_meta": meta} if isinstance(meta, dict) else doc
+
+
+def attach_usage(doc, usage):
+    rows = (usage or {}).get("api_calls", [])
+    return attach(doc, rows[-1].get("venice_meta")) if rows else doc

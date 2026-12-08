@@ -111,8 +111,10 @@ class TestResponseMeta(_NoProxyCase):
         with tempfile.TemporaryDirectory() as home:
             env = dict(os.environ, HOME=home, VENICE_API_KEY="test-fake-key",
                        VENICE_BASE_URL=self.api.base_url)
-            proc = subprocess.run([sys.executable, "-m", "venice", "balance", "--json"],
+            proc = subprocess.run([sys.executable, "-m", "venice", "--show-headers",
+                                   "balance", "--json"],
                                   env=env, capture_output=True, text=True, timeout=20)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(json.loads(proc.stdout)["venice_meta"]["x-request-id"],
                          "balance-1")
+        self.assertIn('venice-meta: {', proc.stderr)

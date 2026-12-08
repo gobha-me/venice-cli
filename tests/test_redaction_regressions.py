@@ -93,7 +93,8 @@ class RedactionRegressions(unittest.TestCase):
         sdk_client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(
             create=mock.Mock(side_effect=RuntimeError("x" * 990 + secret + " tail")),
         )))
-        sdk = SimpleNamespace(OpenAIError=RuntimeError, OpenAI=mock.Mock(return_value=sdk_client))
+        sdk = SimpleNamespace(OpenAIError=RuntimeError, OpenAI=mock.Mock(return_value=sdk_client),
+                              DefaultHttpxClient=mock.Mock())
         catalog = json.dumps({"data": [{"id": "fixture-model", "model_spec": {"supportsVision": True}}]}).encode()
         for tool in ("chat", "vision"):
             with self.subTest(tool=tool), mock.patch.object(_openai, "import_openai", return_value=sdk), \

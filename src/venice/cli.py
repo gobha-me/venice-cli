@@ -3,7 +3,7 @@ import argparse
 import os
 import sys
 
-from . import __version__
+from . import __version__, _response_meta
 from .commands import register_all
 
 
@@ -13,6 +13,8 @@ def build_parser() -> argparse.ArgumentParser:
         description="Venice.ai CLI (stdlib-only). `venice <command> --help` for details.",
     )
     p.add_argument("--version", action="version", version=f"venice {__version__}")
+    p.add_argument("--show-headers", action="store_true",
+                   help="Print allowlisted Venice response metadata to stderr.")
     sub = p.add_subparsers(dest="command", metavar="COMMAND")
     register_all(sub)
     return p
@@ -25,6 +27,7 @@ def main(argv=None) -> int:
     if handler is None:
         parser.print_help(sys.stderr)
         return 2
+    show_token = _response_meta._show.set(args.show_headers)
     try:
         try:
             code = int(handler(args) or 0)
@@ -50,6 +53,8 @@ def main(argv=None) -> int:
         # notice: the downstream reader deliberately stopped consuming output.
         sys.stdout = open(os.devnull, "w", encoding="utf-8")
         return 141  # 128 + SIGPIPE
+    finally:
+        _response_meta._show.reset(show_token)
 
 
 if __name__ == "__main__":
