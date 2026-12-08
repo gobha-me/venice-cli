@@ -179,7 +179,7 @@ class TestMcpProtocolErrors(unittest.TestCase):
                     await asyncio.wait_for(entered.wait(), 10)
                     self.assertIn("/chat/completions", api.paths)
                     proc.stdin.close()
-                    await proc.stdin.wait_closed()
+                    await asyncio.wait_for(proc.stdin.wait_closed(), 10)
                     release.set()
                     remainder = await asyncio.wait_for(proc.stdout.read(), 10)
                     self.assert_clean_payload(remainder.decode("utf-8"))
