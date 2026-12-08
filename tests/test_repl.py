@@ -290,6 +290,21 @@ class TestRepl(unittest.TestCase):
     # ----------------------------------------------------------------- #
     # #92: the ^D teardown used to be an unguarded window
     # ----------------------------------------------------------------- #
+    def test_eof_interrupt_fixture_ignores_incidental_stderr(self):
+        err = _InterruptingStderr()
+        err.arm()
+        err.write("unrelated diagnostic\n")
+        err.write("\n")  # not handling EOFError yet
+        self.assertFalse(err.fired)
+        try:
+            raise EOFError
+        except EOFError:
+            err.write("another diagnostic\n")
+            self.assertFalse(err.fired)
+            with self.assertRaises(KeyboardInterrupt):
+                print(file=err)
+        self.assertTrue(err.fired)
+
     def test_eof_autosaves_a_slash_only_edit(self):
         # /model commits no turn, so nothing autosaves during the session -- the ^D
         # exit is the only flush. Baseline for the interrupted case below.
