@@ -119,6 +119,28 @@ class TestStdlibTrace(unittest.TestCase):
             self.assertNotIn(secret, raw)
         self.assertNotIn("authorization", success["headers"])
 
+    def test_stream_fragments_cannot_leak_split_secret(self):
+        from venice.client import VeniceClient
+        self.api.responses_events = [
+            {"type": "response.output_text.delta", "delta": "answer test-"},
+            {"type": "response.output_text.delta", "delta": "fake-key password=fixture-"},
+            {"type": "response.output_text.delta", "delta": "split-secret"},
+            {"type": "response.completed", "response": self.api.responses_payload},
+        ]
+        with mock.patch.dict(os.environ, VENICE_TRACE_API=str(self.path)):
+            VeniceClient("test-fake-key", base_url=self.api.base_url).request(
+                "POST", "/responses", json_body={"stream": True, "input": "hello"})
+        raw = self.path.read_text()
+        for fragment in ("test-", "fake-key", "fixture-", "split-secret"):
+            # Request id contains fixture-; inspect only response fields.
+            if fragment != "fixture-":
+                self.assertNotIn(fragment, raw)
+        row = self.rows()[0]
+        self.assertIn("answer", row["stream_text"])
+        self.assertNotIn("fixture-", row["stream_text"])
+        self.assertEqual(row["usage"]["input_tokens"], 100)
+        self.assertEqual(row["finish_reason"], "completed")
+
     def test_cli_flag_and_env_are_opt_in(self):
         import subprocess
         import sys
