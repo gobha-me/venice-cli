@@ -305,9 +305,28 @@ def load_user_image(path: Path) -> str:
             blob = handle.read(MAX_IMAGE_BYTES + 1)
         if not 0 < len(blob) <= MAX_IMAGE_BYTES or _sniff_media_mime(blob[:64], "image") != mime:
             raise MediaPathError("image size or format changed during read")
-    except OSError:
+    except MediaPathError:
+        raise
+    except (OSError, RuntimeError, ValueError):
         raise MediaPathError("local image file could not be read") from None
     return f"data:{mime};base64," + base64.b64encode(blob).decode("ascii")
+
+
+def user_image_content(text, images):
+    """Native chat content parts for one explicitly attached user turn."""
+    if not images:
+        return text
+    parts = [{"type": "text", "text": text}] if text else []
+    parts.extend({"type": "image_url", "image_url": {"url": url}} for url in images)
+    return parts
+
+
+def user_image_messages(messages):
+    return [message for message in messages
+            if isinstance(message, dict) and message.get("role") == "user"
+            and isinstance(message.get("content"), list)
+            and any(isinstance(part, dict) and part.get("type") == "image_url"
+                    for part in message["content"])]
 
 
 def encode_base64(path: Path) -> str:

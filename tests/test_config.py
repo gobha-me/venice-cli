@@ -526,7 +526,7 @@ _CONFIG_SURFACES = {
         {
             "browser", "browser_allow", "browser_deny", "browser_private_host",
             "browser_private_range", "cont", "ephemeral",
-            "interactive", "json", "memory", "no_mcp", "no_thinking",
+            "image", "interactive", "json", "memory", "no_mcp", "no_thinking",
             "no_venice_system_prompt", "resume", "shell", "shell_allow",
             "shell_deny", "shell_unrestricted", "stream", "strip_thinking",
             "tool", "web_citations", "web_scraping", "x_search",
