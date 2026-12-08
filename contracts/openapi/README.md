@@ -121,3 +121,12 @@ manifest records the input string or typed message parts, reasoning effort,
 model and token limit. The current response usage fields are normalized for
 ledger accounting without rewriting raw JSON. The lane response header is
 captured by the shared metadata allowlist.
+
+## 2026-12-08 (210232 snapshot)
+
+The public Swagger 20261208.210232 adds `nano-banana-3-edit` to the
+image edit and multi-edit model enums for JSON and multipart requests.
+Single-edit IDs are passed through; multi-edit validates the live inpaint
+catalog and constraints, so there is no hardcoded CLI/model list to edit.
+Reviewed via the failing live check before refreshing. The normalized
+snapshot now passes offline and live checks; no checker changes.
