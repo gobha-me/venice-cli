@@ -371,7 +371,12 @@ def _make_handler(api: FakeVenice):
 
         def do_POST(self):  # noqa: N802 - stdlib hook name
             path, _, body = self._dispatch("POST")
-            if path == "/responses":
+            if path == "/embeddings":
+                self._send_json({"object": "list", "model": body.get("model"),
+                                 "data": [{"object": "embedding", "index": 0,
+                                           "embedding": [0.125, 0.25]}],
+                                 "usage": {"prompt_tokens": 4, "total_tokens": 4}})
+            elif path == "/responses":
                 if body.get("stream"):
                     self._send_response_events()
                 else:
