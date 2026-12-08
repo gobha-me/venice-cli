@@ -413,6 +413,96 @@ class TestBuildFailure(_EngineBase):
         self.assertFalse(_index.store_file(self.store()).exists())
 
 
+class TestEmbeddingBatchMapping(_EngineBase):
+    @staticmethod
+    def response(inputs, indices):
+        return mock.Mock(data=[_Item(i, [float(inputs[i % len(inputs)]), 1.0])
+                               for i in indices])
+
+    def run_build(self, fake, **kwargs):
+        err = io.StringIO()
+        with mock.patch("openai.OpenAI", return_value=fake), \
+             mock.patch.dict(os.environ, _no_key_env(), clear=True), \
+             mock.patch.object(sys, "stderr", err):
+            with self.assertRaises(_index.IndexingError) as cm:
+                _index.build_index(self.root, embed_base_url="http://local/v1",
+                                   embed_model="m", **kwargs)
+        self.assertEqual(cm.exception.exit_code, 5)
+        self.assertIn("embedding response", err.getvalue())
+        self.assertIn("indices", err.getvalue())
+
+    def test_invalid_first_batch_leaves_existing_store_untouched(self):
+        write(self.root, "old.py", "1\n")
+        fake = mock.MagicMock()
+        fake.embeddings.create.side_effect = lambda **kw: self.response(kw["input"], [0])
+        self.build(fake)
+        old_store = _index.store_file(self.store()).read_bytes()
+        write(self.root, "a.py", "2\n")
+        write(self.root, "b.py", "3\n")
+        for indices in ([0], [0, 0], [0, 2], [-1, 0]):
+            with self.subTest(indices=indices):
+                fake = mock.MagicMock()
+                fake.embeddings.create.side_effect = lambda **kw: self.response(kw["input"], indices)
+                self.run_build(fake, batch=2)
+                self.assertEqual(_index.store_file(self.store()).read_bytes(), old_store)
+                fake.embeddings.create.assert_called_once()
+
+    def test_invalid_later_batch_persists_only_validated_prefix(self):
+        for i in range(4):
+            write(self.root, f"{i}.py", f"{i}\n")
+        for indices in ([0], [0, 0], [0, 2]):
+            with self.subTest(indices=indices):
+                fake = mock.MagicMock()
+                calls = []
+
+                def create(**kw):
+                    inputs = kw["input"]
+                    calls.append(inputs)
+                    return self.response(inputs, [1, 0] if len(calls) == 1 else indices)
+
+                fake.embeddings.create.side_effect = create
+                self.run_build(fake, batch=2, rebuild=True)
+                self.assertEqual(len(calls), 2)
+                doc = json.loads(_index.store_file(self.store()).read_text())
+                self.assertEqual(set(doc["files"]), {f"{value}.py" for value in calls[0]})
+                for rel, fmeta in doc["files"].items():
+                    self.assertEqual(list(_index._decode_vec(fmeta["chunks"][0]["vec"])),
+                                     [float(Path(rel).stem), 1.0])
+
+    def test_reordered_valid_results_are_mapped_to_original_inputs(self):
+        for i in range(4):
+            write(self.root, f"{i}.py", f"{i}\n")
+        fake = mock.MagicMock()
+        fake.embeddings.create.side_effect = lambda **kw: self.response(kw["input"], [1, 0])
+        self.assertEqual(self.build(fake, batch=2)["files"], 4)
+        doc = json.loads(_index.store_file(self.store()).read_text())
+        for rel, fmeta in doc["files"].items():
+            self.assertEqual(list(_index._decode_vec(fmeta["chunks"][0]["vec"])),
+                             [float(Path(rel).stem), 1.0])
+
+    def test_empty_query_response_reports_normal_search_error(self):
+        from venice.commands import search
+
+        write(self.root, "a.py", "alpha\n")
+        fake, _ = fake_openai()
+        self.build(fake)
+        fake.embeddings.create.side_effect = None
+        fake.embeddings.create.return_value = mock.Mock(data=[])
+        args = argparse.Namespace(query="alpha", index_path=self.root, top_k=1,
+                                  json=True, embed_ca_bundle=None, embed_insecure=False)
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch("openai.OpenAI", return_value=fake), \
+             mock.patch("venice.userconfig.load_config", return_value=_clean_doc()), \
+             mock.patch.dict(os.environ, _no_key_env(), clear=True), \
+             mock.patch.object(sys, "stdout", out), \
+             mock.patch.object(sys, "stderr", err):
+            rc = search._run(args)
+        self.assertEqual(rc, 5)
+        self.assertEqual(out.getvalue(), "")
+        self.assertIn("search: invalid embedding response", err.getvalue())
+        self.assertIn("indices", err.getvalue())
+
+
 class TestMissingOpenai(_EngineBase):
     def test_missing_openai_exits_2(self):
         write(self.root, "a.py", "alpha\n")
