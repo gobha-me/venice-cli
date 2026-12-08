@@ -80,6 +80,34 @@ def usage_and_finish(payload):
     return usage, finish
 
 
+def _stream_payload(events):
+    """Keep SSE structure, but do not persist unredactable partial credentials."""
+    text = []
+    for index, event in enumerate(events):
+        if not isinstance(event, dict):
+            continue
+        kind = event.get("type")
+        if isinstance(kind, str) and kind.endswith(".delta"):
+            delta = event.get("delta")
+            if kind == "response.output_text.delta" and isinstance(delta, str):
+                text.append(delta)
+            # Credentials and signed URLs may span many provider deltas.
+            # Preserve event metadata, never the raw fragment.
+            events[index] = {key: value for key, value in event.items()
+                             if key in {"type", "sequence_number", "output_index", "content_index"}}
+        choices = event.get("choices")
+        if isinstance(choices, list):
+            for choice in choices:
+                if not isinstance(choice, dict) or not isinstance(choice.get("delta"), dict):
+                    continue
+                delta = choice["delta"]
+                if isinstance(delta.get("content"), str):
+                    text.append(delta["content"])
+                choice["delta"] = ({"role": delta["role"]}
+                                   if isinstance(delta.get("role"), str) else {})
+    return "".join(text)
+
+
 class Call:
     def __init__(self, path, key, method, endpoint, request):
         self.path, self.key = path, key
@@ -93,12 +121,15 @@ class Call:
         try:
             response = decode(raw, ctype)
             usage, finish = usage_and_finish(response)
+            stream_text = None
+            if isinstance(response, list) and (ctype or "").split(";", 1)[0].strip().lower() == "text/event-stream":
+                stream_text = _stream_payload(response)
             _trace_api.append(self.path, {
                 "timestamp": self.timestamp, "endpoint": self.endpoint,
                 "method": self.method, "request": self.request, "status": status,
                 "headers": headers, "response": response if status < 400 else None,
                 "response_omitted": raw is not None and response is None,
-                "usage": usage, "latency_ms": round((time.monotonic() - self.started) * 1000, 3),
+                "stream_text": stream_text, "usage": usage, "latency_ms": round((time.monotonic() - self.started) * 1000, 3),
                 "finish_reason": finish,
                 "error_body": response if status >= 400 and response is not None else error,
             }, self.key)
