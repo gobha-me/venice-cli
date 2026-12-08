@@ -2378,6 +2378,15 @@ can still contain unrecognizable private information: use a private destination
 and avoid enabling tracing for sensitive prompts. `--ephemeral` prevents trace
 writes even when the environment variable or flag is set.
 
+For native vision, pass `venice chat "What is in this screenshot?" --image screen.png`.
+Repeat `--image` to attach several local images. With `-i` the flags attach to
+the opening user turn (or the next typed turn if there is no initial message).
+The selected model must advertise vision support; attachments remain native
+message parts in the conversation and saved session. Native attached turns
+are kept through compaction; if retaining them cannot fit the request safety
+limit, compaction refuses rather than silently discarding them. Use `--ephemeral` to
+prevent saving the session and API trace.
+
 ## Commands at a glance
 
 | command | does what |

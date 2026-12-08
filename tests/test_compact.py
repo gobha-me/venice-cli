@@ -298,6 +298,23 @@ class TestCompactMessages(unittest.TestCase):
         self.assertGreaterEqual(len(prefix), 4)
         self.assertEqual(tail[-1]["content"], "seen 3")
 
+    def test_retained_image_over_budget_refuses_before_summary(self):
+        image = {"role": "user", "content": [
+            {"type": "text", "text": "look"},
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64," + "A" * 3000}},
+        ]}
+        messages = [image, {"role": "assistant", "content": "seen"},
+                    {"role": "user", "content": "next"},
+                    {"role": "assistant", "content": "reply"}]
+        snapshot = list(messages)
+        budget = _compact.Budget(keep_turns=1, request_bytes=1000, preserve_images=True)
+        fake, calls = _fake_oai("unused")
+        self.assertFalse(_compact.maybe_compact(fake, "m", messages, budget))
+        self.assertEqual(calls, [])
+        self.assertEqual(messages, snapshot)
+        self.assertTrue(budget.hard_blocked)
+        self.assertIn("retained image", budget.last_error)
+
     def test_oversized_newest_turn_hard_blocks_without_api_call(self):
         msgs = [
             {"role": "system", "content": "sys"},

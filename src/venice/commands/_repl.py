@@ -36,7 +36,7 @@ from pathlib import Path
 from typing import List, Optional
 
 from .. import _deadline, config
-from . import _agent, _compact, _context_archive, _models, _persona, _session, _steer
+from . import _agent, _compact, _context_archive, _models, _persona, _session, _shared, _steer
 
 _PROMPT = "you> "
 _CONT_PROMPT = "... "  # continuation prompt for /paste block mode (#65)
@@ -357,6 +357,7 @@ def _do_turn(oai, openai, chat, text, messages, gen_kwargs, state, args) -> None
         if ledger is not None:
             ledger.record_turn(time.monotonic() - t0)
     if committed:
+        state.pop("pending_images", None)
         # Committed turn only (the rollback paths return False): persist the
         # session (#47), now including this turn's wall-clock.
         _autosave(state, messages, gen_kwargs)
@@ -417,7 +418,14 @@ def _turn(oai, openai, chat, text, messages, gen_kwargs, state, args) -> bool:
     sess = state.get("session")
     sid = sess.id if sess is not None else None
     mark = len(messages)
-    messages.append({"role": "user", "content": text})
+    messages.append({"role": "user", "content": _shared.user_image_content(
+        text, state.get("pending_images"))})
+    if (state.get("image_attachments") and budget is not None
+            and budget.over_bytes(messages)):
+        del messages[mark:]
+        print("(retained image attachments exceed request safety limit; use smaller images or /reset)",
+              file=sys.stderr)
+        return False
     try:
         if state["tools_on"]:
             with _steer.pause_and_steer(sid, enabled=sys.stdin.isatty()) as steer_drain:
@@ -580,6 +588,10 @@ def _dispatch_slash(line, messages, state, args, models, oai=None, gen_kwargs=No
             )
             if rc is not None:
                 pass  # resolve_model printed why; keep the current model
+            elif (state.get("image_attachments") and
+                  (state.get("pending_images") or _shared.user_image_messages(messages)) and
+                  _models.supports_capability(models, new, "supportsVision") is not True):
+                print("(model is not verified to support retained image attachments)", file=sys.stderr)
             else:
                 ledger = state.get("ledger")
                 if ledger is not None:
@@ -651,6 +663,9 @@ def _dispatch_slash(line, messages, state, args, models, oai=None, gen_kwargs=No
                 ledger=ledger, budget=state.get("budget"), trigger="manual",
                 loss_policy=state["loss_policy"], archive=state.get("archive"),
                 protected_system_messages=state["protected_system_messages"],
+                preserve_images=state.get("image_attachments", False),
+                max_live_bytes=(_compact.DEFAULT_REQUEST_BYTES
+                                if state.get("image_attachments") else None),
                 on_fallback=lambda reason: print(
                     f"(/compact recovery: {reason})", file=sys.stderr,
                 ),
@@ -743,7 +758,7 @@ def run(args, oai, openai, client, models, model, initial=None, *,
         tools_session=None, gen_kwargs=None, label="venice chat",
         max_tool_calls=8, session=None, ephemeral=False, root=None,
         system_reseed=False, ledger=None, resolved_models=None,
-        context_archive=None) -> int:
+        context_archive=None, initial_images=None) -> int:
     """Drive the interactive REPL until `/exit`, `/quit`, or EOF (Ctrl-D).
 
     `initial` is an already-resolved first message (e.g. `venice chat -i "hi"`);
@@ -857,6 +872,9 @@ def run(args, oai, openai, client, models, model, initial=None, *,
         state = {
             "model": model,
             "models": models,
+            "pending_images": list(initial_images or []),
+            "image_attachments": bool(initial_images or _shared.user_image_messages(messages))
+                                 and _session.command_from_label(label) == "chat",
             "tools": tools,
             "tools_on": tools_on,
             "yes": bool(getattr(args, "yes", False)),  # /auto and /manual flip this
@@ -878,6 +896,7 @@ def run(args, oai, openai, client, models, model, initial=None, *,
         if state["budget"] is not None:
             state["budget"].archive = archive
             state["budget"].protected_system_messages = protected_system_messages
+            state["budget"].preserve_images = state["image_attachments"]
         # Usage + spend ledger: always-on in the REPL so `/usage` and `/cost`
         # work in any session (#75); `--session-max-spend` (#66) only adds a cap.
         #

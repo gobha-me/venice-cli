@@ -32,6 +32,7 @@ from . import (
     _persona,
     _repl,
     _session,
+    _shared,
 )
 
 # Named so `defaults.chat.web_search` can be validated against the same set the
@@ -55,6 +56,8 @@ def register(subparsers) -> None:
         nargs="?",
         help="User message. Use '-' (or pipe stdin) to read from stdin.",
     )
+    p.add_argument("--image", type=Path, action="append", default=None,
+                   help="Attach a local image to the first user turn (repeatable).")
     p.add_argument("--system", "-s", default=None, help="Optional system prompt.")
     p.add_argument(
         "--persona",
@@ -364,7 +367,7 @@ PROFILE = _agent.AgentProfile(
 )
 
 
-def _build_kwargs(args, model: str, message: str) -> dict:
+def _build_kwargs(args, model: str, message) -> dict:
     messages = []
     if args.system:
         messages.append({"role": "system", "content": args.system})
@@ -498,7 +501,12 @@ def _run(args) -> int:
             return 2
     message = _resolve_message(args)
     interactive = _agent.wants_interactive(args, message)
-    if not interactive and not message:
+    try:
+        images = [_shared.load_user_image(path) for path in (getattr(args, "image", None) or [])]
+    except _shared.MediaPathError as exc:
+        print(f"chat: image attachment: {exc}", file=sys.stderr)
+        return 2
+    if not interactive and not message and not images:
         print("chat: no message (pass an argument or pipe stdin)", file=sys.stderr)
         return 2
 
@@ -520,6 +528,12 @@ def _run(args) -> int:
     if rc is not None:
         return rc
 
+    retained_images = session is not None and _shared.user_image_messages(session.messages)
+    if (images or retained_images) and _models.supports_capability(models, model, "supportsVision") is not True:
+        print("chat: selected model is not verified to support vision for image attachments",
+              file=sys.stderr)
+        return 2
+
     oai = _openai.build_openai(openai, client)
 
     if interactive:
@@ -537,9 +551,10 @@ def _run(args) -> int:
             system_reseed = explicit_system or _repl._current_system(session.messages) is None
         return _repl.run(args, oai, openai, client, models, model, initial=message,
                          session=session, ephemeral=bool(getattr(args, "ephemeral", None)),
-                         gen_kwargs=gen_kwargs, system_reseed=system_reseed)
+                         gen_kwargs=gen_kwargs, system_reseed=system_reseed,
+                         initial_images=images)
 
-    kwargs = _build_kwargs(args, model, message)
+    kwargs = _build_kwargs(args, model, _shared.user_image_content(message, images))
 
     if getattr(args, "tools", None) or _requested_mcp_servers(args):
         rc = _run_agent(args, oai, openai, client, models, model, kwargs)
@@ -738,6 +753,7 @@ def _run_agent(args, oai, openai, client, models, model, kwargs) -> Optional[int
             if budget is not None:
                 budget.archive = archive
                 budget.protected_system_messages = _compact.leading_system_count(messages)
+                budget.preserve_images = bool(_shared.user_image_messages(messages))
             result = _agent.run_loop(
                 oai, model, messages, kwargs, tools,
                 max_tool_calls=(args.max_tool_calls if args.max_tool_calls is not None
