@@ -588,6 +588,10 @@ def build_index(root, *, model=None, embed_base_url=None, embed_model=None,
             raise IndexingError(
                 f"index was built with a different embedding space ({conflict}); "
                 "re-run with --rebuild to replace it", 2)
+        # Inherit the *request* setting, not the observed vector length. A
+        # backend-default index must keep omitting dimensions from requests.
+        if dimensions is None:
+            dimensions = old["meta"].get("requested_dimensions")
 
     prev_files: Dict[str, dict] = dict(old["files"]) if old else {}
     locked_dim = old["meta"].get("dimensions") if old else None
@@ -768,6 +772,12 @@ def search_index(store_dir, query: str, *, k: int = DEFAULT_TOP_K,
     if erc is not None:
         raise IndexingError("", erc)
     q = qvecs[0]
+    stored_dim = meta.get("dimensions")
+    if stored_dim is not None and len(q) != stored_dim:
+        raise IndexingError(
+            f"backend returned query vector with {len(q)} dimensions; "
+            f"index has {stored_dim}. Check the embedding backend or run "
+            "venice index --rebuild with the correct dimensions", 5)
     qnorm = math.sqrt(sum(a * a for a in q))
 
     scored: List[dict] = []

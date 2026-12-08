@@ -7,6 +7,7 @@ The openai package must be importable (pip install -e ".[openai]").
 """
 import argparse
 import io
+import json
 import os
 import sys
 import tempfile
@@ -257,6 +258,100 @@ class TestIncremental(_EngineBase):
             self.build(fake, embed_model="different-model")
         self.assertEqual(cm.exception.exit_code, 2)
         self.assertIn("rebuild", str(cm.exception))
+
+
+class TestEmbeddingDimensions(_EngineBase):
+    def backend(self):
+        fake = mock.MagicMock()
+        requests = []
+
+        def create(**kwargs):
+            requests.append(kwargs.copy())
+            vector = [1, 0] if kwargs.get("dimensions") == 2 else [1, 0, 100, 0]
+            return mock.Mock(data=[_Item(i, vector) for i, _ in enumerate(kwargs["input"])])
+
+        fake.embeddings.create.side_effect = create
+        return fake, requests
+
+    def meta(self):
+        return json.loads(_index.store_file(self.store()).read_text())["meta"]
+
+    def search(self, fake):
+        with mock.patch("openai.OpenAI", return_value=fake), \
+             mock.patch.dict(os.environ, _no_key_env(), clear=True), \
+             mock.patch.object(sys, "stderr", io.StringIO()):
+            return _index.search_index(self.store(), "alpha")
+
+    def test_unchanged_update_preserves_requested_dimensions_and_score(self):
+        write(self.root, "a.py", "alpha\n")
+        fake, requests = self.backend()
+        self.build(fake, dimensions=2)
+        self.assertEqual(self.search(fake)[0]["score"], 1.0)
+        requests.clear()
+        summary = self.build(fake)
+        self.assertEqual(summary["reused"], 1)
+        self.assertEqual(requests, [])
+        self.assertEqual(self.meta()["requested_dimensions"], 2)
+        self.assertEqual(self.search(fake)[0]["score"], 1.0)
+        self.assertEqual(requests[-1]["dimensions"], 2)
+
+    def test_changed_update_and_rebuild_use_distinct_dimension_policies(self):
+        write(self.root, "a.py", "alpha\n")
+        fake, requests = self.backend()
+        self.build(fake, dimensions=2)
+        write(self.root, "a.py", "alpha changed\n")
+        self.assertEqual(self.build(fake)["indexed"], 1)
+        self.assertEqual(requests[-1]["dimensions"], 2)
+        self.assertEqual(self.meta()["requested_dimensions"], 2)
+        with self.assertRaisesRegex(_index.IndexingError, "--rebuild") as cm:
+            self.build(fake, dimensions=4)
+        self.assertEqual(cm.exception.exit_code, 2)
+        self.assertEqual(self.build(fake, rebuild=True)["dimensions"], 4)
+        self.assertNotIn("dimensions", requests[-1])
+        self.assertNotIn("requested_dimensions", self.meta())
+        write(self.root, "a.py", "alpha changed again\n")
+        self.assertEqual(self.build(fake)["dimensions"], 4)
+        self.assertNotIn("dimensions", requests[-1])
+        self.assertNotIn("requested_dimensions", self.meta())
+
+    def test_partial_update_preserves_inherited_request_dimensions(self):
+        write(self.root, "a.py", "alpha\n")
+        fake, requests = self.backend()
+        self.build(fake, dimensions=2)
+        write(self.root, "b.py", "beta\n")
+        write(self.root, "c.py", "gamma\n")
+        create = fake.embeddings.create.side_effect
+        requests.clear()
+
+        def fail_last(**kwargs):
+            if requests:  # fail the second new batch, regardless of walk order
+                raise _connection_error()
+            return create(**kwargs)
+
+        fake.embeddings.create.side_effect = fail_last
+        with self.assertRaises(_index.IndexingError) as cm:
+            self.build(fake, batch=1)
+        self.assertEqual(cm.exception.exit_code, 8)
+        doc = json.loads(_index.store_file(self.store()).read_text())
+        self.assertEqual(doc["meta"]["requested_dimensions"], 2)
+        self.assertEqual(len(requests), 1)
+        completed = {"beta": "b.py", "gamma": "c.py"}[requests[0]["input"][0]]
+        self.assertEqual(set(doc["files"]), {"a.py", completed})
+        self.assertEqual(requests[0]["dimensions"], 2)
+
+    def test_search_rejects_mismatched_query_vector_for_legacy_store(self):
+        write(self.root, "a.py", "alpha\n")
+        fake, requests = self.backend()
+        self.build(fake, dimensions=2)
+        # Simulate a legacy store whose requested dimension was lost by an
+        # earlier incremental update, but whose original vectors still exist.
+        doc = json.loads(_index.store_file(self.store()).read_text())
+        del doc["meta"]["requested_dimensions"]
+        _index.save_store(self.store(), doc)
+        with self.assertRaisesRegex(_index.IndexingError, "query.*dimensions.*--rebuild") as cm:
+            self.search(fake)
+        self.assertEqual(cm.exception.exit_code, 5)
+        self.assertNotIn("dimensions", requests[-1])
 
 
 def _connection_error():
