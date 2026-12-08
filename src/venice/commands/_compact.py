@@ -51,7 +51,7 @@ from dataclasses import dataclass
 from typing import List, Optional, Tuple
 
 from .. import _deadline
-from . import _context_archive, _openai
+from . import _context_archive, _openai, _shared
 
 # Rough chars-per-token for English/code text. Deliberately conservative
 # (overestimate tokens) so the fallback triggers compaction a little early
@@ -198,6 +198,7 @@ class Budget:
     protected_system_messages: Optional[int] = None
     request_bytes: int = DEFAULT_REQUEST_BYTES
     hard_blocked: bool = False
+    preserve_images: bool = False
 
     def observe(self, usage, messages: Optional[List[dict]] = None) -> None:
         """Record prompt tokens and the message snapshot that produced them."""
@@ -373,12 +374,18 @@ def split_for_compaction(
 # --------------------------------------------------------------------------- #
 # The summarization turn
 # --------------------------------------------------------------------------- #
-def build_summary_prompt(prefix: List[dict]) -> List[dict]:
+def build_summary_prompt(prefix: List[dict], *, preserve_images=False) -> List[dict]:
     """A fresh, self-contained message list for the summarization call."""
     transcript = []
     for m in prefix:
         role = m.get("role", "?")
         text = m.get("content")
+        if preserve_images and _shared.user_image_messages([m]):
+            # Summarizers receive text only; the actual native parts stay live.
+            text = " ".join(part["text"] for part in text
+                            if isinstance(part, dict) and part.get("type") == "text"
+                            and isinstance(part.get("text"), str))
+            text += " (image attachment retained verbatim)"
         if not isinstance(text, str) or not text:
             if role == "tool":
                 text = "(tool result)"
@@ -417,6 +424,7 @@ def compact_messages(
     archive: Optional[_context_archive.ContextArchive] = None,
     protected_system_messages: Optional[int] = None,
     max_live_bytes: Optional[int] = None,
+    preserve_images: bool = False,
     on_fallback=None,
 ) -> bool:
     """Summarize the older prefix in place; keep system + last `keep_turns`.
@@ -471,6 +479,16 @@ def compact_messages(
         return False
     prefix, tail = split
     sys_msgs = messages[: len(messages) - len(prefix) - len(tail)]
+    retained_images = _shared.user_image_messages(prefix) if preserve_images else []
+    if (retained_images and max_live_bytes is not None
+            and request_bytes_over(sys_msgs + retained_images + tail, max_live_bytes)):
+        reason = "retained image attachments exceed the request safety limit; use smaller images or /reset"
+        if budget is not None:
+            budget.last_error = reason
+            budget.hard_blocked = True
+        if archive is not None:
+            archive.last_error = reason
+        return False
 
     # Evidence mode refuses before spending a summarization call if the exact
     # removed messages cannot fit. Staging is side-effect-free; commit happens
@@ -482,7 +500,8 @@ def compact_messages(
                 budget.last_error = "evidence mode requires a context archive"
             return False
         try:
-            staged = archive.stage(prefix)
+            retained_ids = {id(message) for message in retained_images}
+            staged = archive.stage([message for message in prefix if id(message) not in retained_ids])
         except _context_archive.ArchiveError as e:
             archive.last_error = str(e)
             if budget is not None:
@@ -503,7 +522,7 @@ def compact_messages(
         resp = _deadline.completion(
             oai,
             model=model,
-            messages=build_summary_prompt(prefix),
+            messages=build_summary_prompt(prefix, preserve_images=preserve_images),
             tool_choice="none",
             **kwargs,
         )
@@ -565,6 +584,7 @@ def compact_messages(
     replacement = sys_msgs + [synthetic_message(summary)]
     if loss_policy == "evidence":
         replacement.append(archive.live_index_message(staged))
+    replacement.extend(retained_images)
     if (max_live_bytes is not None
             and request_bytes_over(replacement + tail, max_live_bytes)):
         # The conservative reserve should make this unreachable, but do not send
@@ -669,6 +689,7 @@ def maybe_compact(oai, model: str, messages: List[dict],
         loss_policy=budget.loss_policy, archive=budget.archive,
         protected_system_messages=budget.protected_system_messages,
         max_live_bytes=budget.request_bytes,
+        preserve_images=budget.preserve_images,
         on_fallback=on_fallback,
     ):
         if budget.over_bytes(messages):

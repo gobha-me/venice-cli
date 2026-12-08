@@ -753,6 +753,7 @@ def _run_agent(args, oai, openai, client, models, model, kwargs) -> Optional[int
             if budget is not None:
                 budget.archive = archive
                 budget.protected_system_messages = _compact.leading_system_count(messages)
+                budget.preserve_images = bool(_shared.user_image_messages(messages))
             result = _agent.run_loop(
                 oai, model, messages, kwargs, tools,
                 max_tool_calls=(args.max_tool_calls if args.max_tool_calls is not None

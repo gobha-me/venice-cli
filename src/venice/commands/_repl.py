@@ -420,6 +420,12 @@ def _turn(oai, openai, chat, text, messages, gen_kwargs, state, args) -> bool:
     mark = len(messages)
     messages.append({"role": "user", "content": _shared.user_image_content(
         text, state.get("pending_images"))})
+    if (state.get("image_attachments") and budget is not None
+            and budget.over_bytes(messages)):
+        del messages[mark:]
+        print("(retained image attachments exceed request safety limit; use smaller images or /reset)",
+              file=sys.stderr)
+        return False
     try:
         if state["tools_on"]:
             with _steer.pause_and_steer(sid, enabled=sys.stdin.isatty()) as steer_drain:
@@ -657,6 +663,9 @@ def _dispatch_slash(line, messages, state, args, models, oai=None, gen_kwargs=No
                 ledger=ledger, budget=state.get("budget"), trigger="manual",
                 loss_policy=state["loss_policy"], archive=state.get("archive"),
                 protected_system_messages=state["protected_system_messages"],
+                preserve_images=state.get("image_attachments", False),
+                max_live_bytes=(_compact.DEFAULT_REQUEST_BYTES
+                                if state.get("image_attachments") else None),
                 on_fallback=lambda reason: print(
                     f"(/compact recovery: {reason})", file=sys.stderr,
                 ),
@@ -887,6 +896,7 @@ def run(args, oai, openai, client, models, model, initial=None, *,
         if state["budget"] is not None:
             state["budget"].archive = archive
             state["budget"].protected_system_messages = protected_system_messages
+            state["budget"].preserve_images = state["image_attachments"]
         # Usage + spend ledger: always-on in the REPL so `/usage` and `/cost`
         # work in any session (#75); `--session-max-spend` (#66) only adds a cap.
         #

@@ -120,7 +120,8 @@ class TestChatAttachments(_NoProxyCase):
         image_message = first["messages"][-1]
         self.assertIn(image_message, second["messages"])
         self.assertNotIn(DATA_URL, json.dumps(summary))
-        self.assertIn(image_message, final["messages"])
+        self.assertIn("look", summary["messages"][-1]["content"])
+        self.assertEqual(final["messages"].count(image_message), 1)
         saved = list(self.sessions.glob("*.json"))[0]
         self.assertIn(image_message, json.loads(saved.read_text())["messages"])
         self.assertNotIn(DATA_URL, result.stderr + result.stdout)
@@ -137,4 +138,4 @@ class TestChatAttachments(_NoProxyCase):
         calls = self.api.bodies("/chat/completions")
         self.assertGreaterEqual(len(calls), 4)
         first = calls[0]["messages"][-1]
-        self.assertIn(first, calls[-1]["messages"])
+        self.assertEqual(calls[-1]["messages"].count(first), 1)
