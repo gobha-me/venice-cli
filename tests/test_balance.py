@@ -114,7 +114,7 @@ class TestBalance(unittest.TestCase):
         )
         self.assertIn("BUNDLED_CREDITS", out["notes"])
 
-    def _run_with(self, doc, **argov):
+    def _run_with(self, doc, *, payload=_FAKE_DATA, **argov):
         """Run the real handler against `doc`. `_args` builds min=None, so the
         only way `min` becomes 100 is `apply_defaults` filling it -- which is
         exactly the call this asserts is present."""
@@ -126,7 +126,7 @@ class TestBalance(unittest.TestCase):
              mock.patch(
                  "venice.client.urllib.request.urlopen",
                  lambda *a, **kw: FakeResp(
-                     200, json.dumps(_FAKE_DATA).encode(), "application/json"
+                     200, json.dumps(payload).encode(), "application/json"
                  ),
              ), \
              mock.patch.object(sys, "stdout", buf), \
@@ -141,6 +141,13 @@ class TestBalance(unittest.TestCase):
         doc = {"version": 1, "mcpServers": {},
                "defaults": {"balance": {"min": 100.0}}}
         self.assertEqual(self._run_with(doc), 1)
+
+    def test_config_min_fails_closed_when_total_unknown(self):
+        doc = {"version": 1, "mcpServers": {},
+               "defaults": {"balance": {"min": 0.0}}}
+        payload = {"data": {"balances": {}}}
+        self.assertEqual(self._run_with(doc, payload=payload), 1)
+        self.assertEqual(self._run_with({"defaults": {}}, payload=payload), 0)
 
     def test_explicit_min_beats_config(self):
         doc = {"version": 1, "mcpServers": {},

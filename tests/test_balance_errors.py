@@ -76,7 +76,10 @@ class TestBalanceErrors(unittest.TestCase):
                     "usd": None, "diem": None, "total": None, "tier": None,
                     "is_charged": None, "next_epoch": None, "key_expires": None,
                 })
-                self.assertEqual(self.invoke(api, "--min", "1"), (0, "$?.?? USD\n", ""))
+                self.assertEqual(self.invoke(api), (0, "$?.?? USD\n", ""))
+                self.assertEqual(self.invoke(api, "--min", "1"), (
+                    1, "$?.?? USD\n", "balance: total unknown; cannot verify floor\n",
+                ))
                 rc, out, err = self.invoke(api, "--json")
                 self.assertEqual((rc, err), (0, ""))
                 document = json.loads(out)
@@ -137,7 +140,10 @@ class TestBalanceErrors(unittest.TestCase):
                 info = self.fetch(api)
                 self.assertEqual((info["usd"], info["diem"], info["total"]), (usd, diem, None))
                 self.assertEqual(billing.format_balance_breakdown(info), breakdown)
-                self.assertEqual(self.invoke(api, "--min", "10"), (0, "$?.?? USD\n", ""))
+                self.assertEqual(self.invoke(api), (0, "$?.?? USD\n", ""))
+                self.assertEqual(self.invoke(api, "--min", "10"), (
+                    1, "$?.?? USD\n", "balance: total unknown; cannot verify floor\n",
+                ))
                 rc, out, err = self.invoke(api, "--json")
                 self.assertEqual((rc, err), (0, ""))
                 doc = json.loads(out)
