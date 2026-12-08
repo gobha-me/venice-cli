@@ -3,12 +3,14 @@
 Redirects the store to a throwaway dir via ``$VENICE_SESSIONS_DIR`` (which also
 exercises the env override) so nothing touches ~/.config/venice/sessions.
 """
+import concurrent.futures
 import io
 import json
 import os
 import stat
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -62,6 +64,76 @@ class TestStore(_Base):
             r.gen_kwargs["extra_body"]["venice_parameters"]["enable_web_search"], "on")
         self.assertEqual(r.usage["cache_read_tokens"], 4)
         self.assertEqual([m["content"] for m in r.messages], ["hi"])
+
+    def test_overlapping_saves_publish_complete_snapshots(self):
+        initial = self._mk()
+        path = S.save(initial)
+        long = S.load(initial.id, "chat")
+        short = S.load(initial.id, "chat")
+        long.messages = [{"role": "user", "content": "x" * 4096}]
+        short.messages = [{"role": "user", "content": "y"}]
+
+        # Coordinate immediately after each real scratch open, before any
+        # writes. Hold the second writer until the first has published.
+        opened = threading.Barrier(3)
+        long_go = threading.Event()
+        short_go = threading.Event()
+        worker = threading.local()
+        real_open = os.open
+
+        def pause_open(file, flags, *args, **kwargs):
+            fd = real_open(file, flags, *args, **kwargs)
+            gate = getattr(worker, "gate", None)
+            if gate is not None and flags & os.O_CREAT:
+                try:
+                    opened.wait(timeout=10)
+                    if not gate.wait(timeout=10):
+                        raise TimeoutError("writer was not released")
+                except BaseException:
+                    os.close(fd)
+                    raise
+            return fd
+
+        def write(session, gate):
+            worker.gate = gate
+            return S.save(session)
+
+        with mock.patch.object(S.os, "open", side_effect=pause_open):
+            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+                a = pool.submit(write, long, long_go)
+                b = pool.submit(write, short, short_go)
+                try:
+                    opened.wait(timeout=10)
+                    self.assertEqual(S.load(initial.id, "chat").messages, initial.messages)
+                    long_go.set()
+                    self.assertEqual(a.result(timeout=10), path)
+                    self.assertEqual(S.load(initial.id, "chat").messages, long.messages)
+                    short_go.set()
+                    self.assertEqual(b.result(timeout=10), path)
+                    self.assertEqual(S.load(initial.id, "chat").messages, short.messages)
+                finally:
+                    long_go.set()
+                    short_go.set()
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE(self.zone.stat().st_mode), 0o700)
+        self.assertEqual(list(self.zone.iterdir()), [path])
+
+    def test_failed_replace_preserves_envelope_and_cleans_own_scratch(self):
+        session = self._mk()
+        path = S.save(session)
+        before = path.read_bytes()
+        other = self.zone / "another-writer.tmp"
+        other.write_text("other writer")
+        session.messages = [{"role": "user", "content": "changed"}]
+        with mock.patch.object(S.os, "replace", side_effect=OSError("replace failed")):
+            with self.assertRaisesRegex(OSError, "replace failed"):
+                S.save(session)
+        self.assertEqual(path.read_bytes(), before)
+        self.assertEqual(S.load(session.id, "chat").messages,
+                         [{"role": "user", "content": "hi"}])
+        self.assertEqual(other.read_text(), "other writer")
+        self.assertEqual(set(self.zone.iterdir()), {path, other})
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
 
     def test_v3_archive_round_trips_and_v1_defaults_empty(self):
         sess = self._mk()
@@ -143,6 +215,7 @@ class TestStore(_Base):
             S.save(sess)
         self.assertEqual(path.read_bytes(), original)
         self.assertFalse(path.with_suffix(".tmp").exists())
+        self.assertEqual(list(self.zone.iterdir()), [path])
 
     def test_load_rejects_non_standard_non_finite_json(self):
         sess = self._mk()
