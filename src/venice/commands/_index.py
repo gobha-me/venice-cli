@@ -517,7 +517,8 @@ def _embed_batches(oai, openai, model, texts: List[str], *, dimensions: Optional
     """Embed `texts` in batches of `batch`. Return (vectors, exit_code).
 
     vectors is a list aligned to `texts` (None never appears on success). On an SDK
-    error returns (partial_vectors, exit_code) so callers can persist completed work.
+    or invalid batch response returns (partial_vectors, exit_code) so callers
+    can persist completed work.
     """
     vectors: List[Optional[list]] = []
     total = len(texts)
@@ -530,8 +531,24 @@ def _embed_batches(oai, openai, model, texts: List[str], *, dimensions: Optional
             resp = oai.embeddings.create(**kwargs)
         except openai.OpenAIError as e:
             return vectors, _openai.status_to_exit(openai, e, label)
-        for item in sorted(resp.data, key=lambda d: d.index):
-            vectors.append(list(item.embedding))
+        # Accept an entire batch atomically: a missing or duplicate index must
+        # never shift later vectors onto the wrong source chunks.
+        by_index = {}
+        valid = True
+        for item in resp.data:
+            index = getattr(item, "index", None)
+            if type(index) is not int or not 0 <= index < len(part) or index in by_index:
+                valid = False
+                break
+            by_index[index] = item
+        if not valid or len(by_index) != len(part):
+            print(
+                f"{label}: invalid embedding response: expected one result for each "
+                f"input index 0..{len(part) - 1} (missing, duplicate or invalid indices)",
+                file=sys.stderr,
+            )
+            return vectors, 5
+        vectors.extend(list(by_index[index].embedding) for index in range(len(part)))
         if on_progress is not None:
             on_progress(min(i + batch, total), total)
     return vectors, None
