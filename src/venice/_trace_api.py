@@ -27,7 +27,7 @@ _AUTH = re.compile(r"(?i)\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+")
 _TOKEN = re.compile(r"\b(?:sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9_]{8,}|"
                     r"github_pat_[A-Za-z0-9_]{8,}|xox[baprs]-[A-Za-z0-9-]{8,})")
 _PRIVATE_KEY = re.compile(r"-----BEGIN [^\n]*PRIVATE KEY-----.*?"
-                          r"-----END [^\n]*PRIVATE KEY-----", re.DOTALL)
+                          r"(?:-----END [^\n]*PRIVATE KEY-----|$)", re.DOTALL)
 _URL = re.compile(r"[a-z][a-z0-9+.-]*://[^\s<>\"']+", re.IGNORECASE)
 _DATA = re.compile(r"data:[^\s<>\"']+", re.IGNORECASE)
 _BASE64 = re.compile(r"[A-Za-z0-9+/=_-]{128,}")
