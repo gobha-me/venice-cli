@@ -1057,6 +1057,13 @@ def build_http_server(
                             raise remote_media.MediaValidationError(
                                 "import exceeded the maximum media input size"
                             )
+                        if raw_length is not None and remaining != 1:
+                            # A bounded HTTP read can return EOF before the
+                            # declared length without raising IncompleteRead.
+                            # Never publish that incomplete staged object.
+                            raise remote_media.MediaValidationError(
+                                "import ended before the declared Content-Length"
+                            )
                     finally:
                         response.close()
                 record = media_store.put_input(
