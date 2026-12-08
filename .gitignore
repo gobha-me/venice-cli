@@ -11,6 +11,12 @@ build/
 dist/
 *.egg-info/
 
+# Local tester and mutation scratch trees
+.focused-local/
+.tester-tmp/
+.local-test-tmp/
+.test-isolated/
+
 # Local media outputs -- never commit generated assets. The sfx-only list let a
 # `venice-music-*.mp3` test artifact get committed once; every generator's
 # `name_prefix` belongs here, not just the first one that bit us.
