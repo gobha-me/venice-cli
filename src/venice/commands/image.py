@@ -714,7 +714,6 @@ def _read_batch(path: Path) -> Tuple[Optional[List[Tuple[str, str]]], int]:
         print(f"image: cannot read {path}: {e}", file=sys.stderr)
         return None, 2
     items: List[Tuple[str, str]] = []
-    used: dict = {}
     for line in raw.splitlines():
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
@@ -730,16 +729,30 @@ def _read_batch(path: Path) -> Tuple[Optional[List[Tuple[str, str]]], int]:
             continue
         if not name:
             name = _slugify(" ".join(prompt.split()[:4]), fallback="card")
-        # Deduplicate names so files don't clobber each other.
-        n = used.get(name, 0)
-        used[name] = n + 1
-        if n:
-            name = f"{name}-{n + 1}"
         items.append((name, prompt))
     if not items:
         print(f"image: no prompts found in {path}", file=sys.stderr)
         return None, 2
-    return items, 0
+    # Reserve all original names before allocating duplicate suffixes, even
+    # those on later rows. Never let a generated suffix steal another row's
+    # original name or collide with a previously allocated suffix.
+    reserved = {name for name, _ in items}
+    used = set()
+    next_suffix = {}
+    deduplicated = []
+    for name, prompt in items:
+        allocated = name
+        if name in used:
+            n = next_suffix.get(name, 2)
+            allocated = f"{name}-{n}"
+            while allocated in reserved:
+                n += 1
+                allocated = f"{name}-{n}"
+            next_suffix[name] = n + 1
+        reserved.add(allocated)
+        used.add(allocated)
+        deduplicated.append((allocated, prompt))
+    return deduplicated, 0
 
 
 # ---- sidecar -----------------------------------------------------------------

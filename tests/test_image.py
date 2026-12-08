@@ -336,6 +336,8 @@ class TestImageFlow(unittest.TestCase):
             (("card", "card", "card-4"), ("card", "card-2", "card-4")),
             (("card", "card", "card-2", "card-3"),
              ("card", "card-4", "card-2", "card-3")),
+            (("card", "card", "card", "card-2", "card-4"),
+             ("card", "card-3", "card-5", "card-2", "card-4")),
         )
         for case, (slugs, expected_bases) in enumerate(cases):
             for variants in (1, 3):
