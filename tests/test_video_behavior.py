@@ -386,7 +386,7 @@ class RequestBehavior(VideoFixture):
         )
         video.validate_model_options(selected, MODEL, duration="5s")
         for models, message in [
-            (None, "could not fetch the live video catalog"),
+            (None, "^could not fetch the live video catalog$"),
             ([], "is not in the live video catalog"),
             ([{"id": MODEL}], "has no constraints object"),
             ([{"id": MODEL, "model_spec": []}], "has no constraints object"),
@@ -405,7 +405,10 @@ class RequestBehavior(VideoFixture):
             models[0]["model_spec"]["constraints"][field] = ["valid", 1]
             with (
                 self.subTest(field=field),
-                self.assertRaisesRegex(ValueError, "constraints." + field),
+                self.assertRaisesRegex(
+                    ValueError,
+                    rf"^live video catalog entry for '{MODEL}' has invalid constraints\.{field}$",
+                ),
             ):
                 video.validate_model_options(models, MODEL, duration="5s")
 
@@ -598,11 +601,11 @@ class MediaBehavior(VideoFixture):
         )
 
     def test_array_caps_and_failure_propagation(self):
-        for dest, field, cap in [
-            ("reference_image", "reference_image_urls", 50),
-            ("reference_video", "reference_video_urls", 10),
-            ("reference_audio", "reference_audio_urls", 10),
-            ("scene_image", "scene_image_urls", 4),
+        for dest, field, cap, flag in [
+            ("reference_image", "reference_image_urls", 50, "--reference-image"),
+            ("reference_video", "reference_video_urls", 10, "--reference-video"),
+            ("reference_audio", "reference_audio_urls", 10, "--reference-audio"),
+            ("scene_image", "scene_image_urls", 4, "--scene-image"),
         ]:
             args = self.args()
             values = [f"https://media.test/{index}" for index in range(cap)]
@@ -613,6 +616,8 @@ class MediaBehavior(VideoFixture):
                 )
                 setattr(args, dest, [*values, "https://media.test/extra"])
                 self.assertEqual(video._collect_media(args), (None, None, 2))
+                self.assertEqual(self.stderr.getvalue().splitlines()[-1],
+                                 f"video: at most {cap} {flag}")
                 setattr(args, dest, ["missing"])
                 self.assertEqual(video._collect_media(args), (None, None, 2))
         for dest in ("image", "end_image", "audio_input", "video"):
@@ -650,6 +655,7 @@ class MediaBehavior(VideoFixture):
         self.assertEqual(video._resolve_elements([]), ([], None))
         self.assertEqual(video._resolve_elements(["{}"] * 4), ([{}] * 4, None))
         self.assertEqual(video._resolve_elements(["{}"] * 5), (None, 2))
+        self.assertEqual(self.stderr.getvalue().splitlines()[-1], "video: at most 4 --element")
         refs = {"reference_image_urls": ["https://media.test/r"] * 3}
         self.assertEqual(video._resolve_elements([json.dumps(refs)]), ([refs], None))
 
@@ -671,6 +677,37 @@ class MediaBehavior(VideoFixture):
                 args = self.args()
                 args.element = [raw]
                 self.assertEqual(video._collect_media(args), (None, None, 2))
+
+    def test_element_errors_use_stderr_and_identify_the_invalid_field(self):
+        for raw, expected in (
+            ("{", "video: --element is not valid JSON:"),
+            ("[]", "video: --element must be a JSON object"),
+            ('{"reference_image_urls":"bad"}', "video: element reference_image_urls must be a list"),
+            (json.dumps({"reference_image_urls": ["https://media.test/r"] * 4}),
+             "video: at most 3 element reference_image_urls"),
+        ):
+            with self.subTest(raw=raw):
+                before = len(self.stderr.getvalue())
+                self.assertEqual(video._resolve_elements([raw]), (None, 2))
+                diagnostic = self.stderr.getvalue()[before:]
+                if raw == "{":
+                    self.assertTrue(diagnostic.startswith(expected + " "), diagnostic)
+                else:
+                    self.assertEqual(diagnostic, expected + "\n")
+                self.assertEqual(self.stdout.getvalue(), "")
+
+    def test_optional_media_fields_can_be_absent(self):
+        self.assertEqual(video._collect_media(argparse.Namespace()), ({}, {}, None))
+
+    def test_local_end_frame_and_repeatable_inputs_use_correct_media_kind(self):
+        path = self.local_file("input.fixture", b"abc")
+        args = self.args("--end-image", str(path), "--reference-audio", str(path),
+                         "--scene-image", str(path))
+        self.assertEqual(video._collect_media(args), ({}, {
+            "end_image_url": "data:image/png;base64,YWJj",
+            "reference_audio_urls": ["data:audio/mpeg;base64,YWJj"],
+            "scene_image_urls": ["data:image/png;base64,YWJj"],
+        }, None))
 
     def test_authority_reaches_single_array_and_nested_element_inputs(self):
         path = self.local_file(data=b"abc")
@@ -862,6 +899,9 @@ class GenerationBehavior(VideoFixture):
             args.prompt = prompt
             with self.subTest(prompt_length=len(prompt or "")):
                 self.assertEqual(video._run_generate(args), 2)
+                if not prompt:
+                    self.assertEqual(self.stderr.getvalue().splitlines()[-1],
+                                     "video: prompt required (or use: venice video-status <id>)")
         self.assertEqual(calls, [])
 
     def test_invalid_media_stops_before_quote(self):
@@ -872,10 +912,56 @@ class GenerationBehavior(VideoFixture):
         for flags, expected in [
             (("--model", "missing"), 6),
             (("--duration", "99s"), 2),
+            (("--resolution", "unsupported"), 2),
+            (("--aspect-ratio", "unsupported"), 2),
         ]:
             self.http(("GET", "/models?type=video", CATALOG))
             with self.subTest(flags=flags):
                 self.assertEqual(video._run_generate(self.args(*flags)), expected)
+                if expected == 6:
+                    self.assertEqual(self.stderr.getvalue().splitlines()[-2:],
+                                     ["video: unknown video model 'missing'", f"available: {MODEL}"])
+
+    def test_catalog_outage_and_no_default_have_actionable_diagnostics(self):
+        self.http(("GET", "/models?type=video", HTTPError(
+            "https://api.test/models", 503, "down", {}, io.BytesIO(b"unavailable"))))
+        self.assertEqual(video._run_generate(self.args()), 2)
+        self.assertEqual(self.stderr.getvalue().splitlines()[-1],
+                         "video: could not fetch the live video catalog; cannot validate model-specific options")
+        self.http(("GET", "/models?type=video", {"data": []}))
+        self.assertEqual(video._run_generate(self.args()), 6)
+        self.assertEqual(self.stderr.getvalue().splitlines()[-2:], [
+            "video: no default video model advertised; pass --model. available: ",
+            "video: set one permanently with: venice config set defaults.video.model <id>",
+        ])
+
+    def test_generation_poll_flags_and_explicit_output_reach_real_wait(self):
+        directory = self.root / "outputs"
+        directory.mkdir()
+        target = directory / "clip.mp4"
+        self.generate_steps(
+            ("POST", "/video/retrieve", {"status": "PROCESSING"}),
+            ("POST", "/video/retrieve", CLIP),
+        )
+        with mock.patch("venice.client.time.sleep") as sleep:
+            self.assertEqual(video._run_generate(self.args(
+                "--yes", "--no-balance", "--no-cleanup", "--poll-interval", "0.125",
+                "--max-wait", "9", "-o", str(target))), 0)
+        sleep.assert_called_once_with(0.125)
+        self.assertEqual(target.read_bytes(), CLIP)
+        self.assertEqual(self.stdout.getvalue(), str(target) + "\n")
+        self.generate_steps(("POST", "/video/retrieve", {"status": "PROCESSING"}))
+        self.assertEqual(video._run_generate(self.args(
+            "--yes", "--no-balance", "--max-wait", "0")), 7)
+
+    def test_negative_generation_poll_flags_report_the_command(self):
+        self.http()
+        args = self.parser.parse_args(["video", "--poll-interval", "-1", "--max-wait", "-1"])
+        self.assertEqual(video._run_generate(args), 2)  # no prompt, no paid call
+        self.assertEqual(self.stderr.getvalue().splitlines()[:2], [
+            f"video: --poll-interval must be >= 0; using {config.VIDEO_POLL_INTERVAL_SEC:g}",
+            f"video: --max-wait must be >= 0; using {config.VIDEO_POLL_MAX_WAIT_SEC:g}",
+        ])
 
     def test_bad_quotes_and_budget_stop_before_queue(self):
         for quote, flags, expected in [
@@ -887,10 +973,18 @@ class GenerationBehavior(VideoFixture):
                 ("GET", "/models?type=video", CATALOG), ("POST", "/video/quote", quote)
             )
             with self.subTest(quote=quote, flags=flags):
+                before = len(self.stderr.getvalue())
                 self.assertEqual(
                     video._run_generate(self.args("--yes", "--no-balance", *flags)),
                     expected,
                 )
+                diagnostic = self.stderr.getvalue()[before:]
+                if expected == 2:
+                    self.assertTrue(diagnostic.startswith("video: "), diagnostic)
+                else:
+                    self.assertEqual(diagnostic.splitlines()[-1],
+                                     "video: quote $0.3750 USD exceeds --max-spend $0.3740 USD; aborting")
+                self.assertEqual(self.stdout.getvalue(), "")
         self.generate_steps()
         self.assertEqual(
             video._run_generate(
@@ -923,10 +1017,15 @@ class GenerationBehavior(VideoFixture):
                     steps.append(("POST", "/video/quote", {"quote": 0.375}))
                 self.http(*steps, ("POST", "/video/" + endpoint, error))
                 with self.subTest(endpoint=endpoint, status=status):
+                    before = len(self.stderr.getvalue())
                     self.assertEqual(
                         video._run_generate(self.args("--yes", "--no-balance")),
                         expected,
                     )
+                    prefix = "quote rejected" if endpoint == "quote" else "queue failed"
+                    self.assertTrue(any(line.startswith(f"{prefix}: HTTP {status} ")
+                                        for line in self.stderr.getvalue()[before:].splitlines()))
+                    self.assertEqual(self.stdout.getvalue(), "")
 
     def test_background_download_metadata_is_available_for_status(self):
         url = "https://cdn.test/video?fixture=123"
@@ -968,6 +1067,7 @@ class GenerationBehavior(VideoFixture):
         ) as balance:
             self.assertEqual(video._run_generate(self.args("--dry-run")), 0)
         balance.assert_called_once()
+        self.assertIsNotNone(balance.call_args.args[0])
         self.assertIn("After charge:", self.stderr.getvalue())
         self.assertIn("After charge:   $1.62 USD\n", self.stderr.getvalue())
 
@@ -1042,6 +1142,7 @@ class RetrievalBehavior(VideoFixture):
         ]:
             client = self.client((ctype, CLIP))
             with self.subTest(ctype=ctype):
+                before = len(self.stderr.getvalue())
                 self.assertEqual(
                     video._retrieve_and_save(
                         client, "m", JOB, None, self.root, 0.25, 9, False
@@ -1055,7 +1156,10 @@ class RetrievalBehavior(VideoFixture):
                 client.post_json.assert_called_once_with(
                     "/video/complete", {"model": "m", "queue_id": JOB}
                 )
+                diagnostic = self.stderr.getvalue()[before:]
                 self.assertTrue(self.stderr.getvalue().startswith("\nwrote "))
+                self.assertTrue(diagnostic.startswith("\n"))
+                self.assertIn(f"wrote {len(CLIP)} bytes to ", diagnostic)
                 if unknown:
                     self.assertIn(
                         "unexpected content-type 'other/type'; saving as .mp4",
@@ -1066,7 +1170,9 @@ class RetrievalBehavior(VideoFixture):
         staged = self.local_file("download.tmp", CLIP)
         client = self.client(("application/json", {"status": "COMPLETED"}))
         client.download_url_to_temp.return_value = ("video/webm", staged, len(CLIP))
-        output = self.root / "chosen.bin"
+        output_dir = self.root / "chosen"
+        output_dir.mkdir()
+        output = output_dir / "chosen.bin"
         _video_jobs.remember(JOB, "m", "https://cdn.test/v")
         self.assertEqual(
             video._retrieve_and_save(
@@ -1078,6 +1184,7 @@ class RetrievalBehavior(VideoFixture):
         self.assertFalse(staged.exists())
         self.assertIsNone(_video_jobs.lookup(JOB, "m"))
         self.assertEqual(self.stdout.getvalue(), str(output) + "\n")
+        client.download_url_to_temp.assert_called_once_with("https://cdn.test/v", output_dir)
         client.post_json.assert_not_called()
 
     def test_save_errors_preserve_job_and_remove_staged_file(self):
@@ -1150,7 +1257,9 @@ class RetrievalBehavior(VideoFixture):
         self.assertEqual(
             video._retrieve_and_save(client, "m", JOB, None, None, 0, 1, False), 2
         )
-        self.assertIn("--download-url <url>", self.stderr.getvalue())
+        self.assertEqual(self.stderr.getvalue(), "\nvideo: job completed but returned no video stream and no "
+                         "private download metadata is known; for a pre-v0.83.10 job, re-run "
+                         f"`venice video-status {JOB} --model m --download-url <url>`.\n")
         client.post_json.assert_not_called()
         self.assertEqual(self.stdout.getvalue(), "")
 
@@ -1213,6 +1322,18 @@ class StatusBehavior(VideoFixture):
         self.assertEqual(
             video._run_status(self.parser.parse_args(["video-status", JOB])), 6
         )
+        self.assertEqual(self.stderr.getvalue(),
+                         "video: no default video model advertised; pass --model. available: \n")
+
+    def test_negative_status_poll_flags_report_the_command(self):
+        self.http(("POST", "/video/retrieve", CLIP))
+        args = self.parser.parse_args(["video-status", JOB, "--model", MODEL,
+                                      "--no-cleanup", "--poll-interval", "-1", "--max-wait", "-1"])
+        self.assertEqual(video._run_status(args), 0)
+        self.assertEqual(self.stderr.getvalue().splitlines()[:2], [
+            f"video-status: --poll-interval must be >= 0; using {config.VIDEO_POLL_INTERVAL_SEC:g}",
+            f"video-status: --max-wait must be >= 0; using {config.VIDEO_POLL_MAX_WAIT_SEC:g}",
+        ])
 
     def test_status_cadence_reaches_real_poll_loop(self):
         self.settings["defaults"] = {"video": {"poll_interval": 2.5, "max_wait": 40}}
@@ -1317,7 +1438,7 @@ class StatusBehavior(VideoFixture):
         args = self.parser.parse_args(["video-status", JOB, "--model", MODEL])
         self.assertEqual(video._run_status(args), 9)
         self.assertEqual(calls, [])
-        self.assertIn("cannot read private retrieval metadata:", self.stderr.getvalue())
+        self.assertTrue(self.stderr.getvalue().startswith("video-status: cannot read private retrieval metadata: "))
         self.assertIn(
             f"retry with: venice video-status {JOB} --model {MODEL}",
             self.stderr.getvalue(),
