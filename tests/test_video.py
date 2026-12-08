@@ -6,6 +6,7 @@ to resolve the default model (mirrors test_chat.py's catalog mock).
 import argparse
 import base64
 import contextlib
+import http.client
 import io
 import json
 import os
@@ -187,6 +188,69 @@ class TestVideoFlow(unittest.TestCase):
         self.assertEqual(written[0].read_bytes(), b"PRESIGNEDMP4")
         # The queue-issued URL reaches only the guarded downloader seam.
         self.assertIn(url, seen)
+
+    def test_presigned_status_download_preserves_recovery_on_short_body(self):
+        from venice.commands import _video_jobs, video
+
+        # Real HTTP response parser over a finite, offline byte stream. The
+        # guarded opener is the transport boundary; the downloader and CLI
+        # save/recovery path run unchanged.
+        for length, success in ((16, False), (4, True), (None, True)):
+            with self.subTest(length=length):
+                queue_id = f"download-{length}"
+                url = "https://cdn.example.test/video.mp4"
+                _video_jobs.remember(queue_id, DEFAULT_MODEL, url)
+                output = Path(f"{queue_id}.mp4")
+                output.write_bytes(b"existing")
+                header = (b"HTTP/1.1 200 OK\r\n"
+                          b"Content-Type: video/mp4\r\n"
+                          b"Connection: close\r\n")
+                if length is not None:
+                    header += f"Content-Length: {length}\r\n".encode()
+                wire = header + b"\r\nDATA"
+
+                class Socket:
+                    def makefile(self, *args, **kwargs):
+                        return io.BytesIO(wire)
+
+                class Opener:
+                    def open(self, req, timeout=None):
+                        response = http.client.HTTPResponse(Socket())
+                        response.begin()
+                        return response
+
+                api_paths = []
+
+                def fake_urlopen(req, timeout=None):
+                    if req.full_url.endswith("/video/retrieve"):
+                        api_paths.append("retrieve")
+                        return FakeResp(200, b'{"status":"COMPLETED"}')
+                    if req.full_url.endswith("/video/complete"):
+                        api_paths.append("complete")
+                        return FakeResp(200, b'{"success":true}')
+                    self.fail(f"unexpected API request: {req.full_url}")
+
+                stderr = io.StringIO()
+                with mock.patch.dict(os.environ, {"VENICE_API_KEY": "test-fake-key"}), \
+                     mock.patch("venice.client.urllib.request.urlopen", fake_urlopen), \
+                     mock.patch("venice.client._egress.build_https_opener", return_value=Opener()), \
+                     contextlib.redirect_stderr(stderr):
+                    rc = video._run_status(_build_args(
+                        queue_id=queue_id, model=DEFAULT_MODEL, output=output))
+                self.assertEqual(list(Path(".").glob(".venice-video-*.tmp")), [])
+                if success:
+                    self.assertEqual(rc, 0)
+                    self.assertEqual(output.read_bytes(), b"DATA")
+                    self.assertIsNone(_video_jobs.lookup(queue_id, DEFAULT_MODEL))
+                    self.assertEqual(api_paths, ["retrieve", "complete"])
+                else:
+                    self.assertEqual(output.read_bytes(), b"existing")
+                    self.assertEqual(_video_jobs.lookup(queue_id, DEFAULT_MODEL), url)
+                    self.assertEqual(api_paths, ["retrieve"])
+                    self.assertEqual(rc, 8)
+                    self.assertIn("incomplete video download", stderr.getvalue())
+                    self.assertIn(f"venice video-status {queue_id} --model {DEFAULT_MODEL}",
+                                  stderr.getvalue())
 
     def test_dry_run_quotes_and_exits_zero(self):
         from venice.commands import video
