@@ -43,7 +43,11 @@ class CommittedInventoryTests(unittest.TestCase):
 
     def test_manifest_completely_classifies_the_locked_contract(self):
         self.assertEqual(contract.validate_manifest(self.lock, self.manifest), [])
-        self.assertEqual(len(self.lock["implemented_operations"]), 18)
+        self.assertEqual(len(self.lock["implemented_operations"]), 19)
+        self.assertIn("POST /audio/transcriptions", self.lock["implemented_operations"])
+        self.assertIn("POST /video/transcriptions",
+                      {row["key"] for row in self.lock["all_operations"]})
+        self.assertNotIn("POST /video/transcriptions", self.lock["implemented_operations"])
 
     def test_required_request_fields_cannot_be_marked_unsupported(self):
         manifest = copy.deepcopy(self.manifest)
@@ -108,6 +112,11 @@ class CommittedInventoryTests(unittest.TestCase):
                 continue
             surfaces = {consumer.split(":", 1)[0] for consumer in entry["consumers"]}
             self.assertIn("cli", surfaces, key)
+            # #329 is an explicitly CLI-only upload, not a model-facing tool.
+            # Retain all existing MCP/agent parity checks for model-facing media.
+            if key == "POST /audio/transcriptions":
+                self.assertEqual(entry["consumers"], ["cli:transcribe"])
+                continue
             self.assertIn("mcp", surfaces, key)
             self.assertIn("agent", surfaces, key)
 

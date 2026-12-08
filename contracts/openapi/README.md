@@ -105,3 +105,11 @@ version, request/token limit/remaining/reset, DIEM/USD balances, deprecation
 flag/replacement/warning, and Responses API serving lane. Missing and malformed
 values are unknown (JSON null). Authorization, cookies and other arbitrary
 headers are never captured. Balances report server metadata, not a spend gate.
+
+### Transcription (#329)
+
+The current Swagger supports multipart `POST /audio/transcriptions` and
+all five request fields are classified. `POST /video/transcriptions` remains
+in the upstream operation inventory but is retired (410-only, no request
+schema); it is intentionally not implemented. There is no transcription quote
+operation, so the CLI refuses a capped paid request when cost is unknown.

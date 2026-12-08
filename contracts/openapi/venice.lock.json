@@ -493,6 +493,45 @@
         }
       }
     },
+    "POST /audio/transcriptions": {
+      "operation_id": "createTranscription",
+      "parameters": [],
+      "request_bodies": {
+        "multipart/form-data": {
+          "additionalProperties": false,
+          "properties": {
+            "file": {
+              "format": "binary",
+              "type": "string"
+            },
+            "language": {
+              "type": "string"
+            },
+            "model": {
+              "enum": [
+                "elevenlabs/scribe-v2",
+                "fal-ai/wizper",
+                "nvidia/parakeet-tdt-0.6b-v3",
+                "openai/whisper-large-v3",
+                "stt-xai-v1"
+              ],
+              "type": "string"
+            },
+            "response_format": {
+              "enum": [
+                "json",
+                "text"
+              ],
+              "type": "string"
+            },
+            "timestamps": {
+              "type": "boolean"
+            }
+          },
+          "type": "object"
+        }
+      }
+    },
     "POST /chat/completions": {
       "operation_id": "createChatCompletion",
       "parameters": [
