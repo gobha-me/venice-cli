@@ -30,6 +30,7 @@ class TestTraceWriter(unittest.TestCase):
                 "tool": {"access_token": "fixture-token",
                          "arguments": json.dumps({"password": "fixture-json-secret", "safe": 42})},
                 "notes": 'inline "api_key": "fixture-inline-secret"',
+                "pem": "-----BEGIN PRIVATE KEY-----\nfixture-incomplete-pem",
             },
             "response": {"images": ["ZmFrZQ=="], "text": "ok"},
             "error_body": {"detail": "Authorization: Bearer fixture-error; env fixture-env"},
@@ -40,7 +41,7 @@ class TestTraceWriter(unittest.TestCase):
         text = self.path.read_text()
         for secret in ("fixture-auth", "fixture-other-key", "fixture-client", "test-fake-key",
                        "fixture-password", "fixture-signature", "fixture-presigned",
-                       "fixture-token", "fixture-json-secret", "fixture-inline-secret",
+                       "fixture-token", "fixture-json-secret", "fixture-inline-secret", "fixture-incomplete-pem",
                        "ZmFrZQ==", "fixture-error", "fixture-env"):
             self.assertNotIn(secret, text)
         doc = json.loads(text)
