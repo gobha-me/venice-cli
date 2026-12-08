@@ -1142,17 +1142,19 @@ class RetrievalBehavior(VideoFixture):
         ]:
             client = self.client((ctype, CLIP))
             with self.subTest(ctype=ctype):
+                case_dir = self.root / ctype.replace("/", "-")
+                case_dir.mkdir()
                 before = len(self.stderr.getvalue())
                 self.assertEqual(
                     video._retrieve_and_save(
-                        client, "m", JOB, None, self.root, 0.25, 9, False
+                        client, "m", JOB, None, case_dir, 0.25, 9, False
                     ),
                     0,
                 )
-                self.assertEqual(
-                    (self.root / ("venice-video-queued-1" + extension)).read_bytes(),
-                    CLIP,
-                )
+                saved = case_dir / ("venice-video-queued-1" + extension)
+                self.assertEqual(saved.read_bytes(), CLIP)
+                self.assertEqual(list(case_dir.iterdir()), [saved])
+                self.assertEqual(self.stdout.getvalue().splitlines()[-1], str(saved))
                 client.post_json.assert_called_once_with(
                     "/video/complete", {"model": "m", "queue_id": JOB}
                 )
