@@ -87,6 +87,34 @@ class TestBalanceErrors(unittest.TestCase):
             self.assertEqual((info["usd"], info["diem"], info["total"]), (3.5, None, 3.5))
             self.assertEqual(self.invoke(api), (0, "$3.50 USD\n", ""))
 
+    def test_floor_requires_a_known_finite_total_in_every_output_mode(self):
+        diagnostic = "balance: total unknown; cannot verify floor\n"
+        for balances in (
+            {},
+            {"USD": "unavailable", "DIEM": 2.0},
+            {"USD": "NaN", "DIEM": 2.0},
+            {"USD": "Infinity", "DIEM": 2.0},
+            {"USD": 1e308, "DIEM": 1e308},
+            {"USD": True},
+        ):
+            with self.subTest(balances=balances), self.server({"data": {"balances": balances}}) as api:
+                self.assertEqual(self.invoke(api, "--min", "0"),
+                                 (1, "$?.?? USD\n", diagnostic))
+                rc, out, err = self.invoke(api, "--json", "--min", "0")
+                self.assertEqual((rc, err), (1, diagnostic))
+                doc = json.loads(out)
+                self.assertIsNone(doc["total_usd_equiv"])
+                self.assertEqual(doc["USD"], balances.get("USD"))
+                self.assertEqual(doc["DIEM"], balances.get("DIEM"))
+                rc, out, err = self.invoke(api, "--verbose", "--min", "0")
+                self.assertEqual((rc, err), (1, diagnostic))
+                self.assertIn("Spendable:      $?.?? USD", out)
+                self.assertEqual(self.invoke(api), (0, "$?.?? USD\n", ""))
+
+    def test_floor_accepts_a_known_total_equal_to_the_threshold(self):
+        with self.server({"data": {"balances": {"USD": 3.0, "DIEM": 2.0}}}) as api:
+            self.assertEqual(self.invoke(api, "--min", "5"), (0, "$5.00 USD\n", ""))
+
     def test_negative_balance_is_preserved_and_fails_positive_floor(self):
         with self.server({"data": {"balances": {"USD": -2.5, "DIEM": 1.0}}}) as api:
             info = self.fetch(api)
