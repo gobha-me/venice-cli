@@ -561,6 +561,78 @@ class TestRepl(unittest.TestCase):
             )
             self.assertEqual(calls3[0]["model"], "llama-3.3-70b")
 
+    def test_resume_venice_parameter_precedence_per_key(self):
+        cfg = {"defaults": {"chat": {
+            "web_search": "on", "character": "configured", "temperature": 0.9,
+        }}}
+        for saved_search, explicit, expected in (
+            ("off", {}, "off"),
+            ("off", {"web_search": "auto"}, "auto"),
+            (None, {}, "on"),
+            ("off", {"character": "explicit"}, "off"),
+        ):
+            with self.subTest(saved_search=saved_search, explicit=explicit):
+                with tempfile.TemporaryDirectory() as d:
+                    rc, _, _ = _run_repl(
+                        _args(interactive=True, web_search=saved_search,
+                              character="saved", web_citations=True, temperature=0.2),
+                        [[FakeChunk("ok")]], ["hi", "/exit"], sessions_dir=d,
+                    )
+                    self.assertEqual(rc, 0)
+                    path = list(Path(d).glob("*.json"))[0]
+                    before = path.read_bytes()
+                    sid = json.loads(before)["id"]
+                    rc, _, calls = _run_repl(
+                        _args(resume=sid, ephemeral=True, message="next", **explicit),
+                        [[FakeChunk("ok")]], ["/exit"], sessions_dir=d, cfg=cfg,
+                    )
+                    self.assertEqual(rc, 0)
+                    self.assertEqual(len(calls), 1)
+                    self.assertEqual(calls[0]["extra_body"]["venice_parameters"], {
+                        "enable_web_search": expected,
+                        "character_slug": explicit.get("character", "saved"),
+                        "enable_web_citations": True,
+                    })
+                    self.assertEqual(calls[0]["temperature"], 0.2)
+                    self.assertEqual(path.read_bytes(), before)
+
+        # Config remains the source for a fresh chat.
+        rc, _, calls = _run_repl(
+            _args(interactive=True, ephemeral=True, message="next"),
+            [[FakeChunk("ok")]], ["/exit"], cfg=cfg,
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(calls[0]["extra_body"]["venice_parameters"], {
+            "enable_web_search": "on", "character_slug": "configured",
+        })
+        self.assertEqual(calls[0]["temperature"], 0.9)
+
+    def test_resume_imported_system_prompt_precedence(self):
+        cfg = {"defaults": {"chat": {"system": "configured system"}}}
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "import.json"
+            for saved in ("saved system", None):
+                for explicit in ("explicit system", None):
+                    with self.subTest(saved=saved, explicit=explicit):
+                        history = [{"role": "user", "content": "old"}]
+                        if saved is not None:
+                            history.insert(0, {"role": "system", "content": saved})
+                        path.write_text(json.dumps(history))
+                        before = path.read_bytes()
+                        rc, _, calls = _run_repl(
+                            _args(resume=str(path), ephemeral=True, message="next",
+                                  system=explicit),
+                            [[FakeChunk("ok")]], ["/exit"], cfg=cfg,
+                        )
+                        self.assertEqual(rc, 0)
+                        self.assertEqual(len(calls), 1)
+                        self.assertEqual(calls[0]["messages"], [
+                            {"role": "system", "content": explicit or saved or "configured system"},
+                            {"role": "user", "content": "old"},
+                            {"role": "user", "content": "next"},
+                        ])
+                        self.assertEqual(path.read_bytes(), before)
+
     def test_usage_carries_across_resume(self):
         with tempfile.TemporaryDirectory() as d:
             rc, fake, calls = _run_repl(

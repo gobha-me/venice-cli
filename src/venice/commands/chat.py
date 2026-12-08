@@ -474,6 +474,10 @@ def _run(args) -> int:
     except _session.SessionError as e:
         print(f"chat: {e}", file=sys.stderr)
         return 2
+    # Keep the raw generation flags separate from config-derived values, so the
+    # saved Venice extension block can take precedence per key over defaults.
+    explicit_gen = _gen_kwargs(args) if session is not None else None
+    explicit_system = args.system is not None
     _session.apply_to_args(args, session, "chat")
     userconfig.apply_defaults(args, "chat")
     userconfig.apply_literals(args, compact_loss_policy="aggressive")
@@ -519,8 +523,21 @@ def _run(args) -> int:
     oai = _openai.build_openai(openai, client)
 
     if interactive:
+        gen_kwargs = None
+        system_reseed = False
+        if session is not None:
+            # Layer config < saved < explicit flags. merge_gen_kwargs merges
+            # venice_parameters per key, so an override keeps sibling settings.
+            gen_kwargs = _session.merge_gen_kwargs(
+                _session.merge_gen_kwargs(_gen_kwargs(args), session.gen_kwargs),
+                explicit_gen,
+            )
+            # A newly supplied system prompt replaces the leading saved prompt;
+            # a configured prompt only seeds a transcript that has none.
+            system_reseed = explicit_system or _repl._current_system(session.messages) is None
         return _repl.run(args, oai, openai, client, models, model, initial=message,
-                         session=session, ephemeral=bool(getattr(args, "ephemeral", None)))
+                         session=session, ephemeral=bool(getattr(args, "ephemeral", None)),
+                         gen_kwargs=gen_kwargs, system_reseed=system_reseed)
 
     kwargs = _build_kwargs(args, model, message)
 
