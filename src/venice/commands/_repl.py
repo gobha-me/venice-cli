@@ -799,8 +799,8 @@ def run(args, oai, openai, client, models, model, initial=None, *,
         # Restore the saved session's venice_parameters etc. (scalar params already
         # flowed back through `args`); a re-specified flag on resume still wins.
         gen_kwargs = _session.merge_gen_kwargs(session.gen_kwargs, gen_kwargs)
-    # `venice code` rebuilds its system prompt against the live root each launch, so
-    # on resume replace the persisted (stale) leading system message with the fresh one.
+    # Code rebuilds its prompt against the live root; chat can also supply a new
+    # prompt on resume. Replace the persisted leading system message in either case.
     resume_reseeded = False
     if system_reseed and getattr(args, "system", None):
         resume_reseeded = (
@@ -815,9 +815,8 @@ def run(args, oai, openai, client, models, model, initial=None, *,
         _set_system(messages, args.system)
 
     if system_reseed and getattr(args, "system", None):
-        # Code can import a chat/legacy transcript with no protected system
-        # prefix. `_set_system` inserts the fresh root/safety prompt above; it
-        # becomes authoritative immediately and must survive compaction.
+        # An imported transcript may have no protected system prefix.
+        # The newly inserted system prompt must survive compaction.
         protected_system_messages = max(
             1, session.protected_system_messages if session is not None else 0
         )
