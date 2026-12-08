@@ -99,6 +99,7 @@ class VeniceClient:
         json_body: Optional[dict] = None,
         params: Optional[dict] = None,
         multipart: Optional[Tuple[str, bytes]] = None,
+        on_line: Optional[Callable[[bytes], None]] = None,
     ) -> Tuple[int, str, bytes]:
         self.last_meta = None
         url = self.base_url + path
@@ -133,8 +134,15 @@ class VeniceClient:
         try:
             with urllib.request.urlopen(req, timeout=_deadline.io_timeout(self.timeout)) as resp:
                 self.last_meta = _response_meta.capture(resp.headers, self.api_key)
-                body = resp.read()
                 ctype = resp.headers.get("Content-Type", "")
+                if on_line is not None and _content_type_base(ctype) == "text/event-stream":
+                    lines = []
+                    for line in resp:
+                        lines.append(line)
+                        on_line(line)
+                    body = b"".join(lines)
+                else:
+                    body = resp.read()
                 status = getattr(resp, "status", 200)
                 return status, ctype, body
         except urllib.error.HTTPError as e:

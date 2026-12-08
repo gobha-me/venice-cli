@@ -492,7 +492,8 @@
             "input",
             "max_output_tokens",
             "model",
-            "reasoning"
+            "reasoning",
+            "stream"
           ],
           "intentional_omissions": {
             "anon_user_id": "Not exposed by the curated one-shot Responses command.",
@@ -501,7 +502,6 @@
             "instructions": "Not exposed by the curated one-shot Responses command.",
             "parallel_tool_calls": "Not exposed by the curated one-shot Responses command.",
             "prompt_cache_retention": "Not exposed by the curated one-shot Responses command.",
-            "stream": "Not exposed by the curated one-shot Responses command.",
             "temperature": "Not exposed by the curated one-shot Responses command.",
             "text": "Not exposed by the curated one-shot Responses command.",
             "tool_choice": "Not exposed by the curated one-shot Responses command.",

@@ -97,6 +97,7 @@ class TestResponses(_NoProxyCase):
                 self.api.responses_events = events
                 result = self.run_cli("--stream")
                 self.assertNotEqual(result.returncode, 0)
+                self.assertTrue(self.api.bodies("/responses")[-1]["stream"])
 
     def test_stream_deltas_arrive_before_terminal_event(self):
         self.api.responses_pause = threading.Event()
