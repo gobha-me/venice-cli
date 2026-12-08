@@ -1300,7 +1300,7 @@ class TestCodeUsageSurface(unittest.TestCase):
         def complete(**kwargs):
             response = create(**kwargs)
             if len(calls) == 1:
-                clock.monotonic.return_value += 31
+                clock.monotonic.return_value = time.monotonic() + 31
             return response
 
         fake.chat.completions.create.side_effect = complete
