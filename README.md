@@ -175,7 +175,7 @@ monthly credit, the actual debit lands there before USD cash, so the
 venice balance              # -> $32.70 USD   (combined visible total)
 venice balance --verbose    # buckets, epoch reset, spend order
 venice balance --json       # incl. total_usd_equiv, spend_order, notes
-venice balance --min 5      # exit 1 if total < $5 (useful in scripts)
+venice balance --min 5      # exit 1 if total < $5 or unknown (useful in scripts)
 ```
 
 `venice sfx` and `venice tts` print the balance line inline next to the
@@ -2220,7 +2220,7 @@ safety), it should be settable in config." Currently config-backable:
   toggle on `sfx`/`music`/`video`
 - `defaults.balance.*` — `min` only, a standing "warn me under $X" floor. Be
   aware this one changes an **exit code**: `venice balance` returns 1 when the
-  balance is below it, so a script that never passed `--min` can start failing.
+  balance is below it or unknown, so a script that never passed `--min` can start failing.
   `--json`/`--verbose` are per-invocation output modes and stay CLI-only
 - `defaults.embed.*` — `model`, `dimensions`, `encoding_format`,
   `embed_base_url`, `embed_model`, `embed_ca_bundle`. `model` is the **Venice**

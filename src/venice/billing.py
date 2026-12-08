@@ -40,7 +40,10 @@ it means monthly credit / VCU is doing some of the lifting silently.
 """
 from __future__ import annotations
 
+import math
 from typing import Optional
+
+from . import _numeric
 
 # Hard-coded because the spec doesn't expose it as a field on this endpoint.
 SPEND_ORDER = ("DIEM allowance", "monthly credit", "USD cash")
@@ -72,18 +75,18 @@ def fetch_balance(client) -> Optional[dict]:
 
 
 def _safe_sum(*vals) -> Optional[float]:
-    """Sum that returns None if any input is non-numeric (and 0 if all None)."""
+    """Return a finite sum, or None for invalid inputs or no reported amounts."""
     total = 0.0
     any_seen = False
     for v in vals:
         if v is None:
             continue
         try:
-            total += float(v)
+            total += _numeric.finite_float(v)
             any_seen = True
-        except (TypeError, ValueError):
+        except (ValueError, OverflowError):
             return None
-    return total if any_seen else None
+    return total if any_seen and math.isfinite(total) else None
 
 
 def format_usd(amt) -> str:
