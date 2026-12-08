@@ -173,3 +173,105 @@ class TestStdlibTrace(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("/models", self.api.paths)
         self.assertFalse(self.path.exists())
+
+
+class TestSDKTrace(unittest.TestCase):
+    rows = TestStdlibTrace.rows
+    def setUp(self):
+        TestStdlibTrace.setUp(self)
+        import importlib.util
+        if importlib.util.find_spec("openai") is None:
+            self.skipTest("SDK not installed")
+        import openai
+        from venice.client import VeniceClient
+        from venice.commands import _openai
+        with mock.patch.dict(os.environ, VENICE_TRACE_API=str(self.path)):
+            self.client = VeniceClient("test-fake-key", base_url=self.api.base_url)
+            self.oai = _openai.build_openai(openai, self.client)
+        self.addCleanup(self.oai.close)
+
+    def test_sdk_nonstream_and_stream_usage_and_finish(self):
+        self.api.reply("hello")
+        self.api.reply_chunks("st", "ream")
+        messages = [{"role": "user", "content": "password=fixture-sdk-secret test-fake-key"}]
+        self.oai.chat.completions.create(model="llama-3.3-70b", messages=messages)
+        stream = self.oai.chat.completions.create(
+            model="llama-3.3-70b", messages=messages, stream=True,
+            stream_options={"include_usage": True})
+        try:
+            chunks = list(stream)
+        finally:
+            stream.close()
+        self.assertTrue(chunks)
+        rows = self.rows()
+        self.assertEqual(len(rows), 2)
+        for row in rows:
+            self.assertEqual(row["endpoint"], "/chat/completions")
+            self.assertEqual(row["status"], 200)
+            self.assertEqual(row["usage"]["prompt_tokens"], 11)
+            self.assertEqual(row["finish_reason"], "stop")
+            self.assertEqual(row["headers"]["x-request-id"], "fixture-req")
+        self.assertEqual(rows[1]["stream_text"], "stream")
+        text = self.path.read_text()
+        self.assertNotIn("fixture-sdk-secret", text)
+        self.assertNotIn("test-fake-key", text)
+        self.assertNotIn("fixture-header", text)
+
+    def test_sdk_stream_split_credentials_are_not_written(self):
+        self.api.reply_chunks("answer test-", "fake-key https://example.test/file?",
+                              "sig=fixture-signed-url")
+        stream = self.oai.chat.completions.create(
+            model="llama-3.3-70b", messages=[{"role": "user", "content": "hi"}],
+            stream=True, stream_options={"include_usage": True})
+        try:
+            list(stream)
+        finally:
+            stream.close()
+        raw = self.path.read_text()
+        for fragment in ("test-", "fake-key", "fixture-signed-url"):
+            self.assertNotIn(fragment, raw)
+        self.assertIn("answer", self.rows()[0]["stream_text"])
+
+    def test_sdk_embedding_and_http_error(self):
+        import openai
+        self.oai.embeddings.create(model="fixture-embedding", input="test")
+        with self.assertRaises(openai.NotFoundError):
+            self.oai.get("/missing", cast_to=object)
+        rows = self.rows()
+        self.assertEqual([r["endpoint"] for r in rows], ["/embeddings", "/missing"])
+        self.assertEqual(rows[0]["usage"]["prompt_tokens"], 4)
+        self.assertEqual(rows[1]["status"], 404)
+        self.assertEqual(rows[1]["error_body"]["error"]["code"], "NOT_FOUND")
+
+    def test_connection_failure_is_one_status_zero_record(self):
+        import openai
+        import socket
+        from venice.client import VeniceClient
+        from venice.commands import _openai
+
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))  # bound but not listening: deterministic refusal
+            with mock.patch.dict(os.environ, VENICE_TRACE_API=str(self.path)):
+                client = VeniceClient("test-fake-key",
+                                      base_url=f"http://127.0.0.1:{sock.getsockname()[1]}/api/v1")
+                oai = _openai.build_openai(openai, client)
+            try:
+                with self.assertRaises(openai.APIConnectionError):
+                    oai.with_options(max_retries=0, timeout=1).embeddings.create(
+                        model="fixture-embedding", input="test")
+            finally:
+                oai.close()
+        rows = self.rows()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["status"], 0)
+        self.assertEqual(rows[0]["endpoint"], "/embeddings")
+        self.assertIsNone(rows[0]["usage"])
+
+    def test_parallel_sdk_calls_keep_records_separate(self):
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as executor:
+            list(executor.map(lambda i: self.oai.embeddings.create(
+                model="fixture-embedding", input=str(i)), range(16)))
+        rows = self.rows()
+        self.assertEqual(len(rows), 16)
+        self.assertEqual(sorted(int(r["request"]["body"]["input"]) for r in rows),
+                         list(range(16)))

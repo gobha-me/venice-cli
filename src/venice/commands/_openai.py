@@ -18,7 +18,7 @@ import re
 import sys
 from typing import Optional
 
-from .. import _redact, _response_meta
+from .. import _redact, _response_meta, _trace_sdk
 
 
 _PROMPT_CACHE_KEY = "prompt_cache_key"
@@ -129,10 +129,19 @@ def build_openai(module, client=None, *, base_url=None, api_key=None, verify=Non
         return module.OpenAI(
             api_key=api_key or "not-needed", base_url=base_url, **extra
         )
-    extra["http_client"] = module.DefaultHttpxClient(event_hooks={
+    hooks = {
         "request": [lambda request: _response_meta.clear_sdk_meta(client)],
         "response": [lambda response: _response_meta.capture_sdk(response, client)],
-    })
+    }
+    trace_path = getattr(client, "trace_path", None)
+    tracing = isinstance(trace_path, (str, os.PathLike)) and bool(trace_path)
+    if tracing:
+        request_hook, response_hook = _trace_sdk.hooks(client)
+        hooks["request"].append(request_hook)
+        hooks["response"].append(response_hook)
+    extra["http_client"] = module.DefaultHttpxClient(event_hooks=hooks)
+    if tracing:
+        _trace_sdk.wrap_send(extra["http_client"])
     return module.OpenAI(
         api_key=client.api_key, base_url=client.base_url, **extra
     )
