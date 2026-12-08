@@ -276,7 +276,7 @@ venice image "ancient stone golem" --name stone-golem --yes --max-spend 0.05
 # Generate 4 variants to pick the best -> ...-1.png ... -4.png.
 venice image "frost wyrm, splash art" --variants 4 --yes
 
-# Sizing + tuning (pixel-based models take --width/--height, max 1280).
+# Sizing + tuning (pixel-based models take --width/--height, API max 4096; model limits may be lower).
 venice image "portrait card frame" --width 768 --height 1024 \
     --negative-prompt "text, watermark" --seed 42 --cfg-scale 7.5 --yes
 
@@ -367,7 +367,7 @@ forces it back on for a single call.
 
 ## Upscale images
 
-`venice image` caps output at 1280px, so take art larger by upscaling it
+Take art beyond the selected image model's native resolution by upscaling it
 (2x or 4x, default 2x) via `/image/upscale`:
 
 ```sh
@@ -556,7 +556,7 @@ venice video "@Element1 greets @Element2 at @Image1" \
 ```
 
 Full media flags: `--image`, `--end-image`, `--video`, `--audio` (background
-music, distinct from `--no-audio`), `--reference-image` (≤30),
+music, distinct from `--no-audio`), `--reference-image` (≤50),
 `--reference-video` (≤10), `--reference-audio` (≤10), `--scene-image` (≤4),
 `--reference-video-duration`, and `--element` (JSON, ≤4). Image/reference
 inputs condition generation and are sent only on `/video/queue`; `--video` and

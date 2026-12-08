@@ -259,20 +259,30 @@ class TestIncremental(_EngineBase):
         self.assertIn("rebuild", str(cm.exception))
 
 
+def _connection_error():
+    """Build a real SDK error with an inert request on either HTTPX generation."""
+    import openai
+    try:
+        import httpx2 as httpx
+    except ImportError:
+        import httpx
+    return openai.APIConnectionError(
+        request=httpx.Request("POST", "https://example.invalid")
+    )
+
+
 class TestBuildFailure(_EngineBase):
     def test_sdk_error_persists_completed_prefix(self):
         # Two files; the embeddings call fails on the SECOND batch (batch=1).
         write(self.root, "a.py", "alpha\n")
         write(self.root, "b.py", "beta\n")
-        import openai as _oai
-
         fake = mock.MagicMock()
         seq = {"n": 0}
 
         def _create(**kwargs):
             seq["n"] += 1
             if seq["n"] == 2:
-                raise _oai.APIConnectionError(request=None)
+                raise _connection_error()
             return _Resp([kwargs["input"]] if isinstance(kwargs["input"], str)
                          else list(kwargs["input"]))
 
@@ -292,12 +302,10 @@ class TestBuildFailure(_EngineBase):
     def test_total_failure_writes_no_empty_store(self):
         # The very first batch fails -> nothing completed -> no stray empty index.
         write(self.root, "a.py", "alpha\n")
-        import openai as _oai
-
         fake = mock.MagicMock()
 
         def _create(**kwargs):
-            raise _oai.APIConnectionError(request=None)
+            raise _connection_error()
 
         fake.embeddings.create.side_effect = _create
         with mock.patch("openai.OpenAI", return_value=fake), \

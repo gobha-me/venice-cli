@@ -126,9 +126,11 @@ def register(subparsers) -> None:
     )
     # Sizing presets.
     p.add_argument("--width", type=int, default=None,
-                   help="Width in px (pixel-based models, max 1280).")
+                   help="Width in px (pixel-based models, API max 4096; "
+                        "model limits may be lower).")
     p.add_argument("--height", type=int, default=None,
-                   help="Height in px (pixel-based models, max 1280).")
+                   help="Height in px (pixel-based models, API max 4096; "
+                        "model limits may be lower).")
     p.add_argument("--aspect-ratio", default=None, metavar="W:H",
                    help="Aspect ratio (aspect-ratio/resolution-tier models).")
     p.add_argument("--resolution", default=None, metavar="TIER",

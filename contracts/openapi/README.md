@@ -5,6 +5,41 @@ curated CLI surface. `implementation.json` classifies top-level request fields;
 it does not imply that every nested message option has a CLI flag. See
 `CONTRIBUTING.md` for the refresh and drift-check procedure.
 
+## 2026-12-08 (December upstream drift)
+
+Reviewed public Swagger version `20261207.151404`, SHA-256
+`9318889ed5446dfb387949715ca937a0a0b6da2804633329dfcfd7c97dc9d925`,
+against `20261026.193006`. The default-branch drift report at `efb9664`
+reproduced locally before refreshing; the MCP description change did not
+modify the contract or checker.
+
+- Image edit/multi-edit aspect ratios now accept `auto` or the documented
+  integer/decimal `W:H` pattern (maximum 32 characters), with the same validation
+  for CLI, config and shared tool execution. The agent schema matches it.
+- Image generation has a 4096-pixel API width/height maximum; actual model
+  constraints may be lower. The existing request builder already passes
+  dimensions through, so only stale help and documentation needed updating.
+- The video reference-image limit rises from 30 to 50 across CLI and shared
+  tool paths. Durations 31s through 45s remain subject to the live model catalog.
+- Edit model enums remove `grok-imagine-quality-edit` and add new models.
+  No hardcoded list or default needs changing; multi-edit validates against
+  the live catalog. The lock records both JSON and multipart changes; multipart
+  remains intentionally unsupported.
+- Video retrieve and complete still accept the now-optional, deprecated
+  `model` field. Keep sending it for compatibility with persisted job identity;
+  there is no need to change recovery metadata or session formats.
+- New audio conditioning, structured video references, draft generation and
+  promotion, HDR, and quote-time start-image fields are optional and explicitly
+  classified as omissions in the manifest. Existing media and quote behavior
+  remains unchanged; adding new controls is separate feature work.
+- Chat's optional nested `extra_content.google.thought_signature` and
+  `venice_parameters.web_search_provider` are recorded without new controls.
+  The existing top-level `thought_signature` replay field remains in the schema;
+  the existing web-search mode retains the server's provider default.
+
+The checker and workflow are unchanged. The public spec was fetched without
+credentials; no authenticated Venice requests were made.
+
 ## 2026-10-27 (#247)
 
 Reviewed public Swagger version `20261026.193006`, SHA-256

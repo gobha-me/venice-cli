@@ -84,6 +84,7 @@
             "language_code": "The curated music surface does not expose language selection.",
             "loop": "Loop generation is not exposed by the current audio tools.",
             "lyrics_optimizer": "Lyrics optimization is not exposed by the current audio tools.",
+            "reference_audio_urls": "Queued sound and music commands expose prompt-based generation, not audio conditioning.",
             "voice": "Voice selection is not exposed for queued audio generation."
           }
         }
@@ -512,10 +513,14 @@
             "compression": "Enhancement-only controls are outside the curated video surface.",
             "consents": "Provider-specific consent envelopes are not exposed.",
             "creativity": "Enhancement-only controls are outside the curated video surface.",
+            "draft": "Draft generation is not exposed by the curated video commands.",
+            "draft_task_id": "Draft promotion is not exposed by the curated video commands.",
             "enhancement_model": "Enhancement-only controls are outside the curated video surface.",
             "grain": "Enhancement-only controls are outside the curated video surface.",
             "h264_output": "Enhancement-only controls are outside the curated video surface.",
             "halo": "Enhancement-only controls are outside the curated video surface.",
+            "hdr": "HDR selection is not exposed by the curated video commands.",
+            "image_references": "Structured named image references are not exposed; existing flat reference_image_urls and elements remain supported.",
             "keyframes": "Advanced keyframe control is not exposed.",
             "noise": "Enhancement-only controls are outside the curated video surface.",
             "omni_reference_task_type": "Provider-specific Omni reference modes are not exposed.",
@@ -526,7 +531,8 @@
             "slowdown_factor": "Enhancement-only controls are outside the curated video surface.",
             "softness": "Enhancement-only controls are outside the curated video surface.",
             "target_fps": "Enhancement-only controls are outside the curated video surface.",
-            "upscale_factor": "Enhancement-only controls are outside the curated video surface."
+            "upscale_factor": "Enhancement-only controls are outside the curated video surface.",
+            "video_references": "Structured named video references are not exposed; existing flat reference_video_urls remain supported."
           }
         }
       }
@@ -558,7 +564,11 @@
             "video_url"
           ],
           "intentional_omissions": {
+            "draft": "Draft generation is not exposed by the curated video commands.",
+            "draft_task_id": "Draft promotion is not exposed by the curated video commands.",
             "enhancement_model": "Enhancement-only controls are outside the curated video surface.",
+            "hdr": "HDR selection is not exposed by the curated video commands.",
+            "image_url": "The existing quote request does not transmit a start image; it remains supplied at queue time.",
             "slowdown_factor": "Enhancement-only controls are outside the curated video surface.",
             "target_fps": "Enhancement-only controls are outside the curated video surface.",
             "upscale_factor": "Enhancement-only controls are outside the curated video surface."

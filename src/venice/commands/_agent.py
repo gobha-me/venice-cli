@@ -50,6 +50,7 @@ from . import _compact
 from . import _openai
 from . import _shared
 from . import image as _image
+from . import image_edit as _image_edit
 from . import upscale as _upscale
 from . import video as _video
 from .models import MODEL_TYPES
@@ -2530,7 +2531,12 @@ _IMAGE_EDIT_SCHEMA = _obj(
             ),
         },
         "model": _p("string", "Edit model id (default: the server picks one)."),
-        "aspect_ratio": _p("string", "Output aspect ratio ('auto' infers from the input)."),
+        "aspect_ratio": {
+            "type": "string",
+            "pattern": _image_edit.ASPECT_RATIO_PATTERN,
+            "maxLength": _image_edit.ASPECT_RATIO_MAX_LENGTH,
+            "description": "Output aspect ratio ('auto' infers from the input).",
+        },
         "resolution": _p("string", "Output resolution tier, e.g. 1K/2K/4K."),
         "output_format": _p("string", "Output image format: png, jpeg, or webp."),
         "quality": {
