@@ -24,6 +24,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import tempfile
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -282,8 +283,9 @@ def load(ref: str, command: str) -> Session:
 def save(session: Session) -> Path:
     """Atomically write `session` to ``<zone>/<id>.json`` (mode 0600).
 
-    Mirrors ``auth._save_secrets``: mkdir 0700 -> create tmp 0600 -> dump/fsync ->
-    atomic rename -> chmod 0600. Stamps ``updated``. Raises OSError on disk failure
+    Each writer has a private 0600 scratch file in the same directory. Dump/fsync
+    and atomically replace the destination only when the snapshot is complete.
+    Stamps ``updated``. Raises OSError on disk failure
     (the REPL auto-save swallows it with a warning rather than crashing).
     """
     session.updated = _now_iso()
@@ -294,8 +296,7 @@ def save(session: Session) -> Path:
     except OSError:
         pass
     path = zone / (session.id + ".json")
-    tmp = path.with_suffix(".tmp")
-    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(zone))
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(
@@ -304,7 +305,12 @@ def save(session: Session) -> Path:
             f.write("\n")
             f.flush()
             os.fsync(f.fileno())
-    except Exception as e:
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:
+            pass
+        os.replace(tmp, path)
+    except BaseException as e:
         try:
             os.unlink(tmp)
         except OSError:
@@ -312,11 +318,6 @@ def save(session: Session) -> Path:
         if isinstance(e, ValueError):
             raise OSError(f"session contains invalid non-finite JSON: {e}") from None
         raise
-    os.replace(tmp, path)
-    try:
-        os.chmod(path, 0o600)
-    except OSError:
-        pass
     return path
 
 
