@@ -14,10 +14,11 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Callable, Optional, Tuple, Union
 
-from . import __version__, _deadline, _egress, _numeric, _redact, config
+from . import __version__, _deadline, _egress, _numeric, _redact, _response_meta, config
 
 
 VIDEO_DOWNLOAD_MAX_BYTES = 512 * 1024 * 1024
@@ -80,6 +81,15 @@ class VeniceClient:
         self.base_url = (base_url or config.DEFAULT_BASE_URL).rstrip("/")
         self.timeout = timeout
         self.user_agent = user_agent
+        self._last_meta = ContextVar("venice_client_meta", default=None)
+
+    @property
+    def last_meta(self):
+        return self._last_meta.get()
+
+    @last_meta.setter
+    def last_meta(self, value):
+        self._last_meta.set(value)
 
     def request(
         self,
@@ -89,6 +99,7 @@ class VeniceClient:
         json_body: Optional[dict] = None,
         params: Optional[dict] = None,
     ) -> Tuple[int, str, bytes]:
+        self.last_meta = None
         url = self.base_url + path
         if params:
             url += "?" + urllib.parse.urlencode(params, doseq=True)
@@ -116,11 +127,13 @@ class VeniceClient:
         )
         try:
             with urllib.request.urlopen(req, timeout=_deadline.io_timeout(self.timeout)) as resp:
+                self.last_meta = _response_meta.capture(resp.headers, self.api_key)
                 body = resp.read()
                 ctype = resp.headers.get("Content-Type", "")
                 status = getattr(resp, "status", 200)
                 return status, ctype, body
         except urllib.error.HTTPError as e:
+            self.last_meta = _response_meta.capture(e.headers, self.api_key)
             err_body = b""
             try:
                 err_body = e.read()

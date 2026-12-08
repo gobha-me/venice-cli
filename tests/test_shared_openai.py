@@ -315,8 +315,12 @@ class TestBuildOpenAI(unittest.TestCase):
         client = mock.Mock(api_key="k", base_url="https://api.example/v1")
         self.assertEqual(_openai.build_openai(stub, client), "sdk-client")
         self.assertEqual(
-            stub.built, {"api_key": "k", "base_url": "https://api.example/v1"}
+            stub.built, {"api_key": "k", "base_url": "https://api.example/v1",
+                         "http_client": "http-client-sentinel"}
         )
+
+        self.assertEqual(set(stub.http_client_built["event_hooks"]),
+                         {"request", "response"})
 
     def test_base_url_override_uses_given_key(self):
         stub = _StubOpenAI()

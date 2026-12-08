@@ -7,7 +7,6 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest import mock
 
 from tests.test_fake_server import _NoProxyCase, _HAS_OPENAI
 from tests._venice_fake_server import FakeVenice

@@ -19,7 +19,7 @@ import time
 from pathlib import Path
 from typing import Optional
 
-from .. import _numeric, auth, userconfig
+from .. import _numeric, _response_meta, auth, userconfig
 from ..client import build_client_from_auth
 from . import (
     _agent,
@@ -785,9 +785,11 @@ def _run_agent(args, oai, openai, client, models, model, kwargs) -> Optional[int
 def _run_once(oai, kwargs: dict, as_json: bool) -> int:
     resp = oai.chat.completions.create(**kwargs)
     if as_json:
-        json.dump(
-            resp.model_dump(), sys.stdout, indent=2, default=str, allow_nan=False
-        )
+        doc = resp.model_dump()
+        meta = _response_meta.sdk_meta()
+        if meta is not None:
+            doc = {**doc, "venice_meta": meta}
+        json.dump(doc, sys.stdout, indent=2, default=str, allow_nan=False)
         sys.stdout.write("\n")
         return 0
     content = ""
