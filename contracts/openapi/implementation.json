@@ -474,6 +474,45 @@
         }
       }
     },
+    "POST /responses": {
+      "consumers": [
+        "cli:responses"
+      ],
+      "model_catalog_constraints": {
+        "input": "/models:model_spec.capabilities.supportsVision",
+        "model": "/models:id (type=text)"
+      },
+      "parameters": {
+        "implemented": [],
+        "intentional_omissions": {}
+      },
+      "request_bodies": {
+        "application/json": {
+          "implemented": [
+            "input",
+            "max_output_tokens",
+            "model",
+            "reasoning"
+          ],
+          "intentional_omissions": {
+            "anon_user_id": "Not exposed by the curated one-shot Responses command.",
+            "fallbacks": "Not exposed by the curated one-shot Responses command.",
+            "include": "Not exposed by the curated one-shot Responses command.",
+            "instructions": "Not exposed by the curated one-shot Responses command.",
+            "parallel_tool_calls": "Not exposed by the curated one-shot Responses command.",
+            "prompt_cache_retention": "Not exposed by the curated one-shot Responses command.",
+            "stream": "Not exposed by the curated one-shot Responses command.",
+            "temperature": "Not exposed by the curated one-shot Responses command.",
+            "text": "Not exposed by the curated one-shot Responses command.",
+            "tool_choice": "Not exposed by the curated one-shot Responses command.",
+            "tools": "Not exposed by the curated one-shot Responses command.",
+            "top_p": "Not exposed by the curated one-shot Responses command.",
+            "venice_parameters": "Not exposed by the curated one-shot Responses command.",
+            "web_search": "Not exposed by the curated one-shot Responses command."
+          }
+        }
+      }
+    },
     "POST /video/complete": {
       "consumers": [
         "cli:video_status",

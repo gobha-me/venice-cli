@@ -43,7 +43,8 @@ class CommittedInventoryTests(unittest.TestCase):
 
     def test_manifest_completely_classifies_the_locked_contract(self):
         self.assertEqual(contract.validate_manifest(self.lock, self.manifest), [])
-        self.assertEqual(len(self.lock["implemented_operations"]), 19)
+        self.assertEqual(len(self.lock["implemented_operations"]), 20)
+        self.assertIn("POST /responses", self.lock["implemented_operations"])
         self.assertIn("POST /audio/transcriptions", self.lock["implemented_operations"])
         self.assertIn("POST /video/transcriptions",
                       {row["key"] for row in self.lock["all_operations"]})
@@ -108,6 +109,7 @@ class CommittedInventoryTests(unittest.TestCase):
             if key.startswith("GET ") or key in {
                 "POST /chat/completions",
                 "POST /embeddings",
+                "POST /responses",
             }:
                 continue
             surfaces = {consumer.split(":", 1)[0] for consumer in entry["consumers"]}

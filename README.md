@@ -2372,6 +2372,7 @@ the flag.
 |---|---|
 | `venice login [--embed]` | store the Venice API key (interactive, hidden, mode 0600); `--embed` stores the embed-backend key in the secret store instead |
 | `venice secret set/ls/rm NAME` | manage named secrets in `~/.config/venice/secrets.json` (0600); values never printed, `ls` shows lengths only |
+| `venice responses PROMPT [--model ID --image PATH --reasoning-effort LEVEL --max-output-tokens N --json]` | OpenAI-format Responses API, typed text/image inputs and full JSON |
 | `venice transcribe FILE [--model ID --timestamps --language en --format json\|text --yes]` | transcribe local audio (25 MiB client cap); optional JSON, `-o`, dry run, and fail-closed spend cap |
 | `venice balance [--verbose\|--json\|--min N]` | current USD + DIEM balance |
 | `venice models [--type T] [--detail] [SLUG]` | browse the catalog |

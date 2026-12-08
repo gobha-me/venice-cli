@@ -113,3 +113,11 @@ all five request fields are classified. `POST /video/transcriptions` remains
 in the upstream operation inventory but is retired (410-only, no request
 schema); it is intentionally not implemented. There is no transcription quote
 operation, so the CLI refuses a capped paid request when cost is unknown.
+
+### Responses (#330)
+
+The Responses endpoint is an independent one-shot text inference surface. The
+manifest records the input string or typed message parts, reasoning effort,
+model and token limit. The current response usage fields are normalized for
+ledger accounting without rewriting raw JSON. The lane response header is
+captured by the shared metadata allowlist.

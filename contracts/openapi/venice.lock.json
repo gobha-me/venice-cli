@@ -2405,6 +2405,2020 @@
         }
       }
     },
+    "POST /responses": {
+      "operation_id": "createResponse",
+      "parameters": [],
+      "request_bodies": {
+        "application/json": {
+          "properties": {
+            "anon_user_id": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[\\x20-\\x7E]+$",
+              "type": "string"
+            },
+            "fallbacks": {
+              "items": {
+                "properties": {
+                  "model": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "model"
+                ],
+                "type": "object"
+              },
+              "maxItems": 10,
+              "type": "array"
+            },
+            "include": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "input": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "items": {
+                    "anyOf": [
+                      {
+                        "properties": {
+                          "action": {
+                            "oneOf": [
+                              {
+                                "properties": {
+                                  "queries": {
+                                    "items": {
+                                      "type": "string"
+                                    },
+                                    "type": "array"
+                                  },
+                                  "query": {
+                                    "type": "string"
+                                  },
+                                  "sources": {
+                                    "items": {
+                                      "properties": {
+                                        "type": {
+                                          "enum": [
+                                            "url"
+                                          ],
+                                          "type": "string"
+                                        },
+                                        "url": {
+                                          "type": "string"
+                                        }
+                                      },
+                                      "required": [
+                                        "type",
+                                        "url"
+                                      ],
+                                      "type": "object"
+                                    },
+                                    "type": "array"
+                                  },
+                                  "type": {
+                                    "enum": [
+                                      "search"
+                                    ],
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "type"
+                                ],
+                                "type": "object"
+                              },
+                              {
+                                "properties": {
+                                  "type": {
+                                    "enum": [
+                                      "open_page"
+                                    ],
+                                    "type": "string"
+                                  },
+                                  "url": {
+                                    "nullable": true,
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "type"
+                                ],
+                                "type": "object"
+                              },
+                              {
+                                "properties": {
+                                  "pattern": {
+                                    "type": "string"
+                                  },
+                                  "type": {
+                                    "enum": [
+                                      "find_in_page"
+                                    ],
+                                    "type": "string"
+                                  },
+                                  "url": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "pattern",
+                                  "type",
+                                  "url"
+                                ],
+                                "type": "object"
+                              }
+                            ]
+                          },
+                          "id": {
+                            "type": "string"
+                          },
+                          "status": {
+                            "enum": [
+                              "completed",
+                              "failed",
+                              "in_progress",
+                              "incomplete",
+                              "searching"
+                            ],
+                            "type": "string"
+                          },
+                          "type": {
+                            "enum": [
+                              "web_search_call"
+                            ],
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "status",
+                          "type"
+                        ],
+                        "type": "object"
+                      },
+                      {
+                        "properties": {
+                          "content": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "items": {
+                                  "oneOf": [
+                                    {
+                                      "properties": {
+                                        "text": {
+                                          "type": "string"
+                                        },
+                                        "type": {
+                                          "enum": [
+                                            "input_text"
+                                          ],
+                                          "type": "string"
+                                        }
+                                      },
+                                      "required": [
+                                        "text",
+                                        "type"
+                                      ],
+                                      "type": "object"
+                                    },
+                                    {
+                                      "properties": {
+                                        "detail": {
+                                          "enum": [
+                                            "auto",
+                                            "high",
+                                            "low",
+                                            "original"
+                                          ],
+                                          "type": "string"
+                                        },
+                                        "image_url": {
+                                          "anyOf": [
+                                            {
+                                              "type": "string"
+                                            },
+                                            {
+                                              "properties": {
+                                                "detail": {
+                                                  "enum": [
+                                                    "auto",
+                                                    "high",
+                                                    "low",
+                                                    "original"
+                                                  ],
+                                                  "type": "string"
+                                                },
+                                                "url": {
+                                                  "type": "string"
+                                                }
+                                              },
+                                              "required": [
+                                                "url"
+                                              ],
+                                              "type": "object"
+                                            }
+                                          ]
+                                        },
+                                        "type": {
+                                          "enum": [
+                                            "input_image"
+                                          ],
+                                          "type": "string"
+                                        }
+                                      },
+                                      "required": [
+                                        "image_url",
+                                        "type"
+                                      ],
+                                      "type": "object"
+                                    },
+                                    {
+                                      "properties": {
+                                        "annotations": {
+                                          "items": {
+                                            "nullable": true
+                                          },
+                                          "type": "array"
+                                        },
+                                        "text": {
+                                          "type": "string"
+                                        },
+                                        "type": {
+                                          "enum": [
+                                            "output_text"
+                                          ],
+                                          "type": "string"
+                                        }
+                                      },
+                                      "required": [
+                                        "text",
+                                        "type"
+                                      ],
+                                      "type": "object"
+                                    }
+                                  ]
+                                },
+                                "type": "array"
+                              }
+                            ]
+                          },
+                          "id": {
+                            "type": "string"
+                          },
+                          "role": {
+                            "enum": [
+                              "assistant",
+                              "developer",
+                              "system",
+                              "user"
+                            ],
+                            "type": "string"
+                          },
+                          "status": {
+                            "enum": [
+                              "completed",
+                              "in_progress",
+                              "incomplete"
+                            ],
+                            "type": "string"
+                          },
+                          "type": {
+                            "enum": [
+                              "message"
+                            ],
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "content",
+                          "role",
+                          "type"
+                        ],
+                        "type": "object"
+                      },
+                      {
+                        "properties": {
+                          "content": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "items": {
+                                  "anyOf": [
+                                    {
+                                      "oneOf": [
+                                        {
+                                          "properties": {
+                                            "text": {
+                                              "type": "string"
+                                            },
+                                            "type": {
+                                              "enum": [
+                                                "input_text"
+                                              ],
+                                              "type": "string"
+                                            }
+                                          },
+                                          "required": [
+                                            "text",
+                                            "type"
+                                          ],
+                                          "type": "object"
+                                        },
+                                        {
+                                          "properties": {
+                                            "detail": {
+                                              "enum": [
+                                                "auto",
+                                                "high",
+                                                "low",
+                                                "original"
+                                              ],
+                                              "type": "string"
+                                            },
+                                            "image_url": {
+                                              "anyOf": [
+                                                {
+                                                  "type": "string"
+                                                },
+                                                {
+                                                  "properties": {
+                                                    "detail": {
+                                                      "enum": [
+                                                        "auto",
+                                                        "high",
+                                                        "low",
+                                                        "original"
+                                                      ],
+                                                      "type": "string"
+                                                    },
+                                                    "url": {
+                                                      "type": "string"
+                                                    }
+                                                  },
+                                                  "required": [
+                                                    "url"
+                                                  ],
+                                                  "type": "object"
+                                                }
+                                              ]
+                                            },
+                                            "type": {
+                                              "enum": [
+                                                "input_image"
+                                              ],
+                                              "type": "string"
+                                            }
+                                          },
+                                          "required": [
+                                            "image_url",
+                                            "type"
+                                          ],
+                                          "type": "object"
+                                        },
+                                        {
+                                          "properties": {
+                                            "annotations": {
+                                              "items": {
+                                                "nullable": true
+                                              },
+                                              "type": "array"
+                                            },
+                                            "text": {
+                                              "type": "string"
+                                            },
+                                            "type": {
+                                              "enum": [
+                                                "output_text"
+                                              ],
+                                              "type": "string"
+                                            }
+                                          },
+                                          "required": [
+                                            "text",
+                                            "type"
+                                          ],
+                                          "type": "object"
+                                        }
+                                      ]
+                                    },
+                                    {
+                                      "properties": {
+                                        "text": {
+                                          "type": "string"
+                                        },
+                                        "type": {
+                                          "enum": [
+                                            "text"
+                                          ],
+                                          "type": "string"
+                                        }
+                                      },
+                                      "required": [
+                                        "text",
+                                        "type"
+                                      ],
+                                      "type": "object"
+                                    },
+                                    {
+                                      "properties": {
+                                        "image_url": {
+                                          "anyOf": [
+                                            {
+                                              "type": "string"
+                                            },
+                                            {
+                                              "properties": {
+                                                "detail": {
+                                                  "enum": [
+                                                    "auto",
+                                                    "high",
+                                                    "low",
+                                                    "original"
+                                                  ],
+                                                  "type": "string"
+                                                },
+                                                "url": {
+                                                  "type": "string"
+                                                }
+                                              },
+                                              "required": [
+                                                "url"
+                                              ],
+                                              "type": "object"
+                                            }
+                                          ]
+                                        },
+                                        "type": {
+                                          "enum": [
+                                            "image_url"
+                                          ],
+                                          "type": "string"
+                                        }
+                                      },
+                                      "required": [
+                                        "image_url",
+                                        "type"
+                                      ],
+                                      "type": "object"
+                                    }
+                                  ]
+                                },
+                                "type": "array"
+                              }
+                            ]
+                          },
+                          "id": {
+                            "type": "string"
+                          },
+                          "role": {
+                            "enum": [
+                              "assistant",
+                              "developer",
+                              "system",
+                              "user"
+                            ],
+                            "type": "string"
+                          },
+                          "status": {
+                            "enum": [
+                              "completed",
+                              "in_progress",
+                              "incomplete"
+                            ],
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "content",
+                          "role"
+                        ],
+                        "type": "object"
+                      },
+                      {
+                        "properties": {
+                          "content": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "items": {
+                                  "nullable": true
+                                },
+                                "type": "array"
+                              },
+                              {
+                                "nullable": true
+                              },
+                              {
+                                "nullable": true
+                              }
+                            ]
+                          },
+                          "encrypted_content": {
+                            "nullable": true,
+                            "type": "string"
+                          },
+                          "id": {
+                            "nullable": true,
+                            "type": "string"
+                          },
+                          "status": {
+                            "enum": [
+                              "completed",
+                              "in_progress"
+                            ],
+                            "nullable": true,
+                            "type": "string"
+                          },
+                          "summary": {
+                            "items": {
+                              "anyOf": [
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "properties": {
+                                    "text": {
+                                      "type": "string"
+                                    },
+                                    "type": {
+                                      "enum": [
+                                        "summary_text"
+                                      ],
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "text",
+                                    "type"
+                                  ],
+                                  "type": "object"
+                                }
+                              ]
+                            },
+                            "nullable": true,
+                            "type": "array"
+                          },
+                          "type": {
+                            "enum": [
+                              "reasoning"
+                            ],
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "type"
+                        ],
+                        "type": "object"
+                      },
+                      {
+                        "properties": {
+                          "arguments": {
+                            "type": "string"
+                          },
+                          "call_id": {
+                            "type": "string"
+                          },
+                          "id": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "namespace": {
+                            "type": "string"
+                          },
+                          "status": {
+                            "enum": [
+                              "completed",
+                              "in_progress",
+                              "incomplete"
+                            ],
+                            "type": "string"
+                          },
+                          "type": {
+                            "enum": [
+                              "function_call"
+                            ],
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "arguments",
+                          "call_id",
+                          "name",
+                          "type"
+                        ],
+                        "type": "object"
+                      },
+                      {
+                        "properties": {
+                          "call_id": {
+                            "type": "string"
+                          },
+                          "output": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "items": {
+                                  "nullable": true
+                                },
+                                "type": "array"
+                              },
+                              {
+                                "additionalProperties": {
+                                  "nullable": true
+                                },
+                                "type": "object"
+                              },
+                              {
+                                "type": "number"
+                              },
+                              {
+                                "type": "boolean"
+                              },
+                              {
+                                "nullable": true
+                              },
+                              {
+                                "nullable": true
+                              }
+                            ]
+                          },
+                          "type": {
+                            "enum": [
+                              "function_call_output"
+                            ],
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "call_id",
+                          "output",
+                          "type"
+                        ],
+                        "type": "object"
+                      },
+                      {
+                        "properties": {
+                          "call_id": {
+                            "nullable": true
+                          },
+                          "id": {
+                            "nullable": true,
+                            "type": "string"
+                          },
+                          "name": {
+                            "nullable": true,
+                            "type": "string"
+                          },
+                          "namespace": {
+                            "nullable": true,
+                            "type": "string"
+                          },
+                          "output": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "items": {
+                                  "nullable": true
+                                },
+                                "type": "array"
+                              },
+                              {
+                                "additionalProperties": {
+                                  "nullable": true
+                                },
+                                "type": "object"
+                              },
+                              {
+                                "type": "number"
+                              },
+                              {
+                                "type": "boolean"
+                              },
+                              {
+                                "nullable": true
+                              },
+                              {
+                                "nullable": true
+                              }
+                            ]
+                          },
+                          "status": {
+                            "enum": [
+                              "completed",
+                              "in_progress",
+                              "incomplete"
+                            ],
+                            "nullable": true,
+                            "type": "string"
+                          },
+                          "type": {
+                            "enum": [
+                              "function_call_output"
+                            ],
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "output",
+                          "type"
+                        ],
+                        "type": "object"
+                      },
+                      {
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "type": {
+                            "enum": [
+                              "item_reference"
+                            ],
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "type"
+                        ],
+                        "type": "object"
+                      },
+                      {
+                        "properties": {
+                          "call_id": {
+                            "type": "string"
+                          },
+                          "id": {
+                            "type": "string"
+                          },
+                          "input": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "namespace": {
+                            "type": "string"
+                          },
+                          "status": {
+                            "enum": [
+                              "completed",
+                              "in_progress",
+                              "incomplete"
+                            ],
+                            "type": "string"
+                          },
+                          "type": {
+                            "enum": [
+                              "custom_tool_call"
+                            ],
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "call_id",
+                          "input",
+                          "name",
+                          "type"
+                        ],
+                        "type": "object"
+                      },
+                      {
+                        "properties": {
+                          "call_id": {
+                            "type": "string"
+                          },
+                          "output": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "items": {
+                                  "nullable": true
+                                },
+                                "type": "array"
+                              },
+                              {
+                                "additionalProperties": {
+                                  "nullable": true
+                                },
+                                "type": "object"
+                              },
+                              {
+                                "type": "number"
+                              },
+                              {
+                                "type": "boolean"
+                              },
+                              {
+                                "nullable": true
+                              },
+                              {
+                                "nullable": true
+                              }
+                            ]
+                          },
+                          "type": {
+                            "enum": [
+                              "custom_tool_call_output"
+                            ],
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "call_id",
+                          "output",
+                          "type"
+                        ],
+                        "type": "object"
+                      },
+                      {
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "role": {
+                            "enum": [
+                              "developer"
+                            ],
+                            "type": "string"
+                          },
+                          "tools": {
+                            "items": {
+                              "anyOf": [
+                                {
+                                  "properties": {
+                                    "defer_loading": {
+                                      "type": "boolean"
+                                    },
+                                    "function": {
+                                      "properties": {
+                                        "defer_loading": {
+                                          "type": "boolean"
+                                        },
+                                        "description": {
+                                          "type": "string"
+                                        },
+                                        "name": {
+                                          "type": "string"
+                                        },
+                                        "parameters": {
+                                          "additionalProperties": {
+                                            "nullable": true
+                                          },
+                                          "type": "object"
+                                        },
+                                        "strict": {
+                                          "type": "boolean"
+                                        }
+                                      },
+                                      "required": [
+                                        "name"
+                                      ],
+                                      "type": "object"
+                                    },
+                                    "type": {
+                                      "enum": [
+                                        "function"
+                                      ],
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "function",
+                                    "type"
+                                  ],
+                                  "type": "object"
+                                },
+                                {
+                                  "properties": {
+                                    "description": {
+                                      "nullable": true,
+                                      "type": "string"
+                                    },
+                                    "execution": {
+                                      "enum": [
+                                        "client"
+                                      ],
+                                      "type": "string"
+                                    },
+                                    "parameters": {
+                                      "properties": {
+                                        "type": {
+                                          "enum": [
+                                            "object"
+                                          ],
+                                          "type": "string"
+                                        }
+                                      },
+                                      "required": [
+                                        "type"
+                                      ],
+                                      "type": "object"
+                                    },
+                                    "type": {
+                                      "enum": [
+                                        "tool_search"
+                                      ],
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "execution",
+                                    "parameters",
+                                    "type"
+                                  ],
+                                  "type": "object"
+                                },
+                                {
+                                  "properties": {
+                                    "external_web_access": {
+                                      "type": "boolean"
+                                    },
+                                    "search_context_size": {
+                                      "enum": [
+                                        "high",
+                                        "low",
+                                        "medium"
+                                      ],
+                                      "type": "string"
+                                    },
+                                    "type": {
+                                      "enum": [
+                                        "web_search"
+                                      ],
+                                      "type": "string"
+                                    },
+                                    "user_location": {
+                                      "properties": {
+                                        "city": {
+                                          "type": "string"
+                                        },
+                                        "country": {
+                                          "type": "string"
+                                        },
+                                        "region": {
+                                          "type": "string"
+                                        },
+                                        "timezone": {
+                                          "type": "string"
+                                        },
+                                        "type": {
+                                          "enum": [
+                                            "approximate"
+                                          ],
+                                          "type": "string"
+                                        }
+                                      },
+                                      "type": "object"
+                                    }
+                                  },
+                                  "required": [
+                                    "type"
+                                  ],
+                                  "type": "object"
+                                },
+                                {
+                                  "properties": {
+                                    "allowed_x_handles": {
+                                      "items": {
+                                        "type": "string"
+                                      },
+                                      "maxItems": 10,
+                                      "type": "array"
+                                    },
+                                    "enable_image_understanding": {
+                                      "type": "boolean"
+                                    },
+                                    "enable_video_understanding": {
+                                      "type": "boolean"
+                                    },
+                                    "excluded_x_handles": {
+                                      "items": {
+                                        "type": "string"
+                                      },
+                                      "maxItems": 10,
+                                      "type": "array"
+                                    },
+                                    "from_date": {
+                                      "type": "string"
+                                    },
+                                    "to_date": {
+                                      "type": "string"
+                                    },
+                                    "type": {
+                                      "enum": [
+                                        "x_search"
+                                      ],
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "type"
+                                  ],
+                                  "type": "object"
+                                },
+                                {
+                                  "properties": {
+                                    "container": {
+                                      "properties": {
+                                        "image": {
+                                          "type": "string"
+                                        }
+                                      },
+                                      "type": "object"
+                                    },
+                                    "type": {
+                                      "enum": [
+                                        "code_interpreter"
+                                      ],
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "type"
+                                  ],
+                                  "type": "object"
+                                },
+                                {
+                                  "properties": {
+                                    "max_num_results": {
+                                      "type": "integer"
+                                    },
+                                    "ranking_options": {
+                                      "properties": {
+                                        "ranker": {
+                                          "type": "string"
+                                        },
+                                        "score_threshold": {
+                                          "type": "number"
+                                        }
+                                      },
+                                      "type": "object"
+                                    },
+                                    "type": {
+                                      "enum": [
+                                        "file_search"
+                                      ],
+                                      "type": "string"
+                                    },
+                                    "vector_store_ids": {
+                                      "items": {
+                                        "type": "string"
+                                      },
+                                      "type": "array"
+                                    }
+                                  },
+                                  "required": [
+                                    "type"
+                                  ],
+                                  "type": "object"
+                                },
+                                {
+                                  "properties": {
+                                    "display_height": {
+                                      "type": "integer"
+                                    },
+                                    "display_width": {
+                                      "type": "integer"
+                                    },
+                                    "environment": {
+                                      "type": "string"
+                                    },
+                                    "type": {
+                                      "enum": [
+                                        "computer_use_preview"
+                                      ],
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "type"
+                                  ],
+                                  "type": "object"
+                                },
+                                {
+                                  "properties": {
+                                    "type": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "type"
+                                  ],
+                                  "type": "object"
+                                }
+                              ]
+                            },
+                            "type": "array"
+                          },
+                          "type": {
+                            "enum": [
+                              "additional_tools"
+                            ],
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "tools",
+                          "type"
+                        ],
+                        "type": "object"
+                      },
+                      {
+                        "properties": {
+                          "arguments": {
+                            "additionalProperties": {
+                              "nullable": true
+                            },
+                            "type": "object"
+                          },
+                          "call_id": {
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          "execution": {
+                            "enum": [
+                              "client"
+                            ],
+                            "type": "string"
+                          },
+                          "id": {
+                            "type": "string"
+                          },
+                          "status": {
+                            "enum": [
+                              "completed",
+                              "in_progress",
+                              "incomplete"
+                            ],
+                            "type": "string"
+                          },
+                          "type": {
+                            "enum": [
+                              "tool_search_call"
+                            ],
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "arguments",
+                          "call_id",
+                          "execution",
+                          "type"
+                        ],
+                        "type": "object"
+                      },
+                      {
+                        "properties": {
+                          "call_id": {
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          "execution": {
+                            "enum": [
+                              "client"
+                            ],
+                            "type": "string"
+                          },
+                          "id": {
+                            "type": "string"
+                          },
+                          "status": {
+                            "enum": [
+                              "completed"
+                            ],
+                            "type": "string"
+                          },
+                          "tools": {
+                            "items": {
+                              "anyOf": [
+                                {
+                                  "properties": {
+                                    "defer_loading": {
+                                      "type": "boolean"
+                                    },
+                                    "function": {
+                                      "properties": {
+                                        "defer_loading": {
+                                          "type": "boolean"
+                                        },
+                                        "description": {
+                                          "type": "string"
+                                        },
+                                        "name": {
+                                          "type": "string"
+                                        },
+                                        "parameters": {
+                                          "additionalProperties": {
+                                            "nullable": true
+                                          },
+                                          "type": "object"
+                                        },
+                                        "strict": {
+                                          "type": "boolean"
+                                        }
+                                      },
+                                      "required": [
+                                        "name"
+                                      ],
+                                      "type": "object"
+                                    },
+                                    "type": {
+                                      "enum": [
+                                        "function"
+                                      ],
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "function",
+                                    "type"
+                                  ],
+                                  "type": "object"
+                                },
+                                {
+                                  "properties": {
+                                    "description": {
+                                      "nullable": true,
+                                      "type": "string"
+                                    },
+                                    "execution": {
+                                      "enum": [
+                                        "client"
+                                      ],
+                                      "type": "string"
+                                    },
+                                    "parameters": {
+                                      "properties": {
+                                        "type": {
+                                          "enum": [
+                                            "object"
+                                          ],
+                                          "type": "string"
+                                        }
+                                      },
+                                      "required": [
+                                        "type"
+                                      ],
+                                      "type": "object"
+                                    },
+                                    "type": {
+                                      "enum": [
+                                        "tool_search"
+                                      ],
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "execution",
+                                    "parameters",
+                                    "type"
+                                  ],
+                                  "type": "object"
+                                },
+                                {
+                                  "properties": {
+                                    "external_web_access": {
+                                      "type": "boolean"
+                                    },
+                                    "search_context_size": {
+                                      "enum": [
+                                        "high",
+                                        "low",
+                                        "medium"
+                                      ],
+                                      "type": "string"
+                                    },
+                                    "type": {
+                                      "enum": [
+                                        "web_search"
+                                      ],
+                                      "type": "string"
+                                    },
+                                    "user_location": {
+                                      "properties": {
+                                        "city": {
+                                          "type": "string"
+                                        },
+                                        "country": {
+                                          "type": "string"
+                                        },
+                                        "region": {
+                                          "type": "string"
+                                        },
+                                        "timezone": {
+                                          "type": "string"
+                                        },
+                                        "type": {
+                                          "enum": [
+                                            "approximate"
+                                          ],
+                                          "type": "string"
+                                        }
+                                      },
+                                      "type": "object"
+                                    }
+                                  },
+                                  "required": [
+                                    "type"
+                                  ],
+                                  "type": "object"
+                                },
+                                {
+                                  "properties": {
+                                    "allowed_x_handles": {
+                                      "items": {
+                                        "type": "string"
+                                      },
+                                      "maxItems": 10,
+                                      "type": "array"
+                                    },
+                                    "enable_image_understanding": {
+                                      "type": "boolean"
+                                    },
+                                    "enable_video_understanding": {
+                                      "type": "boolean"
+                                    },
+                                    "excluded_x_handles": {
+                                      "items": {
+                                        "type": "string"
+                                      },
+                                      "maxItems": 10,
+                                      "type": "array"
+                                    },
+                                    "from_date": {
+                                      "type": "string"
+                                    },
+                                    "to_date": {
+                                      "type": "string"
+                                    },
+                                    "type": {
+                                      "enum": [
+                                        "x_search"
+                                      ],
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "type"
+                                  ],
+                                  "type": "object"
+                                },
+                                {
+                                  "properties": {
+                                    "container": {
+                                      "properties": {
+                                        "image": {
+                                          "type": "string"
+                                        }
+                                      },
+                                      "type": "object"
+                                    },
+                                    "type": {
+                                      "enum": [
+                                        "code_interpreter"
+                                      ],
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "type"
+                                  ],
+                                  "type": "object"
+                                },
+                                {
+                                  "properties": {
+                                    "max_num_results": {
+                                      "type": "integer"
+                                    },
+                                    "ranking_options": {
+                                      "properties": {
+                                        "ranker": {
+                                          "type": "string"
+                                        },
+                                        "score_threshold": {
+                                          "type": "number"
+                                        }
+                                      },
+                                      "type": "object"
+                                    },
+                                    "type": {
+                                      "enum": [
+                                        "file_search"
+                                      ],
+                                      "type": "string"
+                                    },
+                                    "vector_store_ids": {
+                                      "items": {
+                                        "type": "string"
+                                      },
+                                      "type": "array"
+                                    }
+                                  },
+                                  "required": [
+                                    "type"
+                                  ],
+                                  "type": "object"
+                                },
+                                {
+                                  "properties": {
+                                    "display_height": {
+                                      "type": "integer"
+                                    },
+                                    "display_width": {
+                                      "type": "integer"
+                                    },
+                                    "environment": {
+                                      "type": "string"
+                                    },
+                                    "type": {
+                                      "enum": [
+                                        "computer_use_preview"
+                                      ],
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "type"
+                                  ],
+                                  "type": "object"
+                                },
+                                {
+                                  "properties": {
+                                    "type": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "type"
+                                  ],
+                                  "type": "object"
+                                }
+                              ]
+                            },
+                            "type": "array"
+                          },
+                          "type": {
+                            "enum": [
+                              "tool_search_output"
+                            ],
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "call_id",
+                          "execution",
+                          "tools",
+                          "type"
+                        ],
+                        "type": "object"
+                      }
+                    ]
+                  },
+                  "type": "array"
+                }
+              ]
+            },
+            "instructions": {
+              "nullable": true,
+              "type": "string"
+            },
+            "max_output_tokens": {
+              "exclusiveMinimum": true,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "model": {
+              "type": "string"
+            },
+            "parallel_tool_calls": {
+              "type": "boolean"
+            },
+            "prompt_cache_retention": {
+              "enum": [
+                "24h",
+                "default",
+                "extended",
+                "in_memory"
+              ],
+              "type": "string"
+            },
+            "reasoning": {
+              "nullable": true,
+              "properties": {
+                "effort": {
+                  "enum": [
+                    "high",
+                    "low",
+                    "max",
+                    "medium",
+                    "minimal",
+                    "none",
+                    "xhigh"
+                  ],
+                  "type": "string"
+                },
+                "enabled": {
+                  "type": "boolean"
+                },
+                "summary": {
+                  "enum": [
+                    "auto",
+                    "concise",
+                    "detailed"
+                  ],
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            "stream": {
+              "type": "boolean"
+            },
+            "temperature": {
+              "maximum": 2,
+              "minimum": 0,
+              "type": "number"
+            },
+            "text": {
+              "nullable": true,
+              "properties": {
+                "format": {
+                  "oneOf": [
+                    {
+                      "properties": {
+                        "type": {
+                          "enum": [
+                            "text"
+                          ],
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "type"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "enum": [
+                            "json_object"
+                          ],
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "type"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "properties": {
+                        "description": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "schema": {
+                          "additionalProperties": {
+                            "nullable": true
+                          },
+                          "type": "object"
+                        },
+                        "strict": {
+                          "nullable": true,
+                          "type": "boolean"
+                        },
+                        "type": {
+                          "enum": [
+                            "json_schema"
+                          ],
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "name",
+                        "schema",
+                        "type"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                }
+              },
+              "type": "object"
+            },
+            "tool_choice": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "auto"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "enum": [
+                    "none"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "enum": [
+                    "required"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "namespace": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "enum": [
+                        "custom",
+                        "function"
+                      ],
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "type"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "properties": {
+                    "function": {
+                      "properties": {
+                        "name": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "name"
+                      ],
+                      "type": "object"
+                    },
+                    "type": {
+                      "enum": [
+                        "function"
+                      ],
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "function",
+                    "type"
+                  ],
+                  "type": "object"
+                }
+              ]
+            },
+            "tools": {
+              "items": {
+                "anyOf": [
+                  {
+                    "properties": {
+                      "defer_loading": {
+                        "type": "boolean"
+                      },
+                      "function": {
+                        "properties": {
+                          "defer_loading": {
+                            "type": "boolean"
+                          },
+                          "description": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "parameters": {
+                            "additionalProperties": {
+                              "nullable": true
+                            },
+                            "type": "object"
+                          },
+                          "strict": {
+                            "type": "boolean"
+                          }
+                        },
+                        "required": [
+                          "name"
+                        ],
+                        "type": "object"
+                      },
+                      "type": {
+                        "enum": [
+                          "function"
+                        ],
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "function",
+                      "type"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "properties": {
+                      "description": {
+                        "nullable": true,
+                        "type": "string"
+                      },
+                      "execution": {
+                        "enum": [
+                          "client"
+                        ],
+                        "type": "string"
+                      },
+                      "parameters": {
+                        "properties": {
+                          "type": {
+                            "enum": [
+                              "object"
+                            ],
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "type"
+                        ],
+                        "type": "object"
+                      },
+                      "type": {
+                        "enum": [
+                          "tool_search"
+                        ],
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "execution",
+                      "parameters",
+                      "type"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "properties": {
+                      "external_web_access": {
+                        "type": "boolean"
+                      },
+                      "search_context_size": {
+                        "enum": [
+                          "high",
+                          "low",
+                          "medium"
+                        ],
+                        "type": "string"
+                      },
+                      "type": {
+                        "enum": [
+                          "web_search"
+                        ],
+                        "type": "string"
+                      },
+                      "user_location": {
+                        "properties": {
+                          "city": {
+                            "type": "string"
+                          },
+                          "country": {
+                            "type": "string"
+                          },
+                          "region": {
+                            "type": "string"
+                          },
+                          "timezone": {
+                            "type": "string"
+                          },
+                          "type": {
+                            "enum": [
+                              "approximate"
+                            ],
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      }
+                    },
+                    "required": [
+                      "type"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "properties": {
+                      "allowed_x_handles": {
+                        "items": {
+                          "type": "string"
+                        },
+                        "maxItems": 10,
+                        "type": "array"
+                      },
+                      "enable_image_understanding": {
+                        "type": "boolean"
+                      },
+                      "enable_video_understanding": {
+                        "type": "boolean"
+                      },
+                      "excluded_x_handles": {
+                        "items": {
+                          "type": "string"
+                        },
+                        "maxItems": 10,
+                        "type": "array"
+                      },
+                      "from_date": {
+                        "type": "string"
+                      },
+                      "to_date": {
+                        "type": "string"
+                      },
+                      "type": {
+                        "enum": [
+                          "x_search"
+                        ],
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "type"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "properties": {
+                      "container": {
+                        "properties": {
+                          "image": {
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": {
+                        "enum": [
+                          "code_interpreter"
+                        ],
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "type"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "properties": {
+                      "max_num_results": {
+                        "type": "integer"
+                      },
+                      "ranking_options": {
+                        "properties": {
+                          "ranker": {
+                            "type": "string"
+                          },
+                          "score_threshold": {
+                            "type": "number"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": {
+                        "enum": [
+                          "file_search"
+                        ],
+                        "type": "string"
+                      },
+                      "vector_store_ids": {
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      }
+                    },
+                    "required": [
+                      "type"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "properties": {
+                      "display_height": {
+                        "type": "integer"
+                      },
+                      "display_width": {
+                        "type": "integer"
+                      },
+                      "environment": {
+                        "type": "string"
+                      },
+                      "type": {
+                        "enum": [
+                          "computer_use_preview"
+                        ],
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "type"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "properties": {
+                      "type": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "type"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              },
+              "type": "array"
+            },
+            "top_p": {
+              "maximum": 1,
+              "minimum": 0,
+              "type": "number"
+            },
+            "venice_parameters": {
+              "properties": {
+                "character_slug": {
+                  "type": "string"
+                },
+                "enable_e2ee": {
+                  "type": "boolean"
+                },
+                "enable_web_citations": {
+                  "type": "boolean"
+                },
+                "enable_web_scraping": {
+                  "type": "boolean"
+                },
+                "enable_web_search": {
+                  "enum": [
+                    "auto",
+                    false,
+                    true
+                  ],
+                  "type": "string"
+                },
+                "include_search_results_in_stream": {
+                  "type": "boolean"
+                },
+                "include_venice_system_prompt": {
+                  "type": "boolean"
+                }
+              },
+              "type": "object"
+            },
+            "web_search": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "input",
+            "model"
+          ],
+          "type": "object"
+        }
+      }
+    },
     "POST /video/complete": {
       "operation_id": "completeVideo",
       "parameters": [],

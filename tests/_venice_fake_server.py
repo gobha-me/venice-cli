@@ -111,6 +111,18 @@ class FakeVenice:
         self.transcription = {"text": "hello world", "timestamps": {"word": [
             {"word": "hello", "start": 0.0, "end": 0.5}]}}
         self.transcription_status = 200
+        self.responses_payload = {
+            "id": "resp_fixture", "object": "response", "status": "completed",
+            "model": "llama-3.3-70b",
+            "output": [
+                {"type": "reasoning", "id": "reasoning_fixture", "summary": ["hidden"]},
+                {"type": "message", "id": "message_fixture", "status": "completed",
+                 "role": "assistant", "content": [{"type": "output_text", "text": "answer"}]},
+            ],
+            "usage": {"input_tokens": 100, "output_tokens": 20, "total_tokens": 120,
+                      "input_tokens_details": {"cached_tokens": 40},
+                      "output_tokens_details": {"reasoning_tokens": 5}},
+        }
         self._next_tool_call_id = 0
         self._httpd = None
         self._thread = None
@@ -357,7 +369,9 @@ def _make_handler(api: FakeVenice):
 
         def do_POST(self):  # noqa: N802 - stdlib hook name
             path, _, body = self._dispatch("POST")
-            if path == "/audio/transcriptions":
+            if path == "/responses":
+                self._send_json(api.responses_payload)
+            elif path == "/audio/transcriptions":
                 if api.transcription_status != 200:
                     self._send_json({"error": {"message": "fixture failure"}},
                                     status=api.transcription_status)
