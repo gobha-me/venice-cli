@@ -286,7 +286,7 @@ class ParserBehavior(VideoFixture):
             help_text = out.getvalue()
             for key in ("no_cleanup", "poll_interval", "max_wait"):
                 self.assertIn(f"defaults.video.{key}", help_text)
-            self.assertIn("/video/complete", help_text)
+            self.assertIn("(skip /video/complete)", " ".join(help_text.split()))
 
 
 class RequestBehavior(VideoFixture):
