@@ -3013,8 +3013,8 @@
     }
   },
   "source": {
-    "sha256": "9318889ed5446dfb387949715ca937a0a0b6da2804633329dfcfd7c97dc9d925",
+    "sha256": "a12126f7c564398f6e06066006c9f260354a5f8d058d67a58fe4c05c27d7059c",
     "url": "https://docs.venice.ai/swagger.yaml",
-    "version": "20261207.151404"
+    "version": "20261208.201617"
   }
 }

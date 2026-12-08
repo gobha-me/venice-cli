@@ -89,3 +89,10 @@ The drift checker and scheduled workflow retain their existing behavior: every
 implemented-operation change, including additive review-required changes,
 fails `check-live` until reviewed and refreshed. Only the public Swagger was
 fetched for this update; no authenticated Venice endpoints were called.
+
+## 2026-12-08 (201617 snapshot)
+
+Public Swagger 20261208.201617 changes the source hash/version only in
+our normalized inventory. Reviewed with `check-live` before refreshing;
+no implemented-operation drift and no checker changes. The refreshed
+inventory passes both offline and live checks.
