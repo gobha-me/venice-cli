@@ -651,6 +651,46 @@ class TestImageFlow(unittest.TestCase):
         self.assertNotIn("variants", spec)  # normalized to a single image
         self.assertEqual(sidecars[0].stat().st_mode & 0o777, 0o600)
 
+    def test_explicit_image_path_never_collides_with_replay_sidecar(self):
+        from venice.commands import image
+
+        for name, sidecar_name in (("result.json", "result.json.replay.json"),
+                                   ("result.JSON", "result.JSON.replay.json"),
+                                   ("result.png", "result.json")):
+            with self.subTest(name=name):
+                directory = Path(name + "-case")
+                directory.mkdir()
+                target = directory / name
+                sidecar = directory / sidecar_name
+                replay = directory / "replayed.png"
+                bodies = []
+
+                def fake_urlopen(req, timeout=None):
+                    if req.full_url.endswith("/models?type=image"):
+                        return FakeResp(200, _image_models_payload(), "application/json")
+                    self.assertTrue(req.full_url.endswith("/image/generate"))
+                    bodies.append(json.loads(req.data))
+                    return FakeResp(200, _gen_payload_resolved(1), "application/json")
+
+                out = io.StringIO()
+                with mock.patch.dict(os.environ, {"VENICE_API_KEY": "test-fake-key"}), \
+                     mock.patch("venice.client.urllib.request.urlopen", fake_urlopen), \
+                     contextlib.redirect_stdout(out):
+                    rc = image._run(_build_args(variants=1, output=target, save_json=True))
+                self.assertEqual(rc, 0)
+                self.assertEqual(out.getvalue().strip(), str(target.resolve()))
+                self.assertEqual(target.read_bytes(), FAKE_PNG)
+                self.assertEqual(json.loads(sidecar.read_text())["seed"], 998319)
+
+                with mock.patch.dict(os.environ, {"VENICE_API_KEY": "test-fake-key"}), \
+                     mock.patch("venice.client.urllib.request.urlopen", fake_urlopen):
+                    rc = image._run(_build_args(prompt=None, from_json=sidecar, output=replay))
+                self.assertEqual(rc, 0)
+                self.assertEqual(replay.read_bytes(), FAKE_PNG)
+                self.assertEqual(target.read_bytes(), FAKE_PNG)
+                self.assertEqual(bodies[-1]["seed"], 998319)
+                self.assertEqual(bodies[-1]["prompt"], bodies[0]["prompt"])
+
     def test_save_json_multivariant_writes_one_sidecar(self):
         from venice.commands import image
 

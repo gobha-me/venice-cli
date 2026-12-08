@@ -259,7 +259,8 @@ def register(subparsers) -> None:
         default=False,
         help="Write a .json sidecar of resolved params (incl. seed) for "
         "reproducible replay via --from-json (with --variants>1, only the "
-        "first, reproducible variant gets one).",
+        "first, reproducible variant gets one). If the image path already ends "
+        "in .json, append .replay.json instead.",
     )
     p.add_argument("--yes", "-y", action="store_true", default=None)
     p.add_argument("--dry-run", action="store_true",
@@ -794,7 +795,15 @@ def _generate_one(client, prompt: str, args, paths: List[Path]) -> int:
         # variant 1 alone; a sidecar beside variants 2..N would falsely imply
         # they're individually reproducible.
         params = _sidecar_params(doc, body)
-        _write_sidecar(written[0].with_suffix(".json"), params)
+        image_path = written[0]
+        # A user may explicitly name an image result.json. Keep the image
+        # intact (also on case-insensitive filesystems) and append a distinct
+        # replay suffix rather than replacing the existing extension.
+        if image_path.suffix.lower() == ".json":
+            sidecar_path = image_path.with_name(image_path.name + ".replay.json")
+        else:
+            sidecar_path = image_path.with_suffix(".json")
+        _write_sidecar(sidecar_path, params)
     return 0
 
 
