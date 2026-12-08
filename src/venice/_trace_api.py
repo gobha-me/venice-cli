@@ -40,7 +40,9 @@ def _name(value):
 def _sensitive(name):
     normalized = _name(name)
     return (normalized.endswith(_SECRET_SUFFIXES) or normalized in _URL_FIELDS
-            or "authorization" in normalized
+            or any(part in normalized for part in ("authorization", "apikey", "password",
+                   "passwd", "secret", "privatekey", "credential", "accesstoken",
+                   "refreshtoken", "sessiontoken", "authheader"))
             or normalized in {"auth", "databaseurl", "redisurl"})
 
 
