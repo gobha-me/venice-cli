@@ -98,6 +98,7 @@ class VeniceClient:
         *,
         json_body: Optional[dict] = None,
         params: Optional[dict] = None,
+        multipart: Optional[Tuple[str, bytes]] = None,
     ) -> Tuple[int, str, bytes]:
         self.last_meta = None
         url = self.base_url + path
@@ -109,7 +110,11 @@ class VeniceClient:
             "User-Agent": self.user_agent,
         }
         data: Optional[bytes] = None
-        if json_body is not None:
+        if multipart is not None:
+            if json_body is not None:
+                raise ValueError("cannot send JSON and multipart together")
+            headers["Content-Type"], data = multipart
+        elif json_body is not None:
             try:
                 data = json.dumps(json_body, allow_nan=False).encode("utf-8")
             except (TypeError, ValueError) as e:
