@@ -22,7 +22,8 @@ class TestTraceWriter(unittest.TestCase):
             "method": "POST", "endpoint": "/chat/completions",
             "request": {
                 "Authorization": "Bearer fixture-auth",
-                "nested": {"api_key": "fixture-other-key", "clientSecret": "fixture-client"},
+                "nested": {"api_key": "fixture-other-key", "clientSecret": "fixture-client",
+                           "secret_value": "fixture-secret-value"},
                 "messages": [{"content": "hello test-fake-key password=fixture-password "
                               "https://example.test/file?sig=fixture-signature"}],
                 "image_url": {"url": "data:image/png;base64,ZmFrZQ=="},
@@ -40,7 +41,7 @@ class TestTraceWriter(unittest.TestCase):
             _trace_api.append(self.path, row, "test-fake-key")
         text = self.path.read_text()
         for secret in ("fixture-auth", "fixture-other-key", "fixture-client", "test-fake-key",
-                       "fixture-password", "fixture-signature", "fixture-presigned",
+                       "fixture-password", "fixture-signature", "fixture-presigned", "fixture-secret-value",
                        "fixture-token", "fixture-json-secret", "fixture-inline-secret", "fixture-incomplete-pem",
                        "ZmFrZQ==", "fixture-error", "fixture-env"):
             self.assertNotIn(secret, text)
