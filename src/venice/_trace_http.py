@@ -57,7 +57,10 @@ def decode(raw, ctype):
                     continue
         return events
     if mime == "text/plain":
-        return raw.decode("utf-8", errors="replace")
+        try:
+            return raw.decode("utf-8")
+        except UnicodeError:
+            return None
     return None  # Binary and unknown content types are metadata only.
 
 
