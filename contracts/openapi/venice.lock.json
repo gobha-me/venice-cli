@@ -1790,6 +1790,7 @@
                 "nano-banana-2-1-edit",
                 "nano-banana-2-edit",
                 "nano-banana-2-lite-edit",
+                "nano-banana-3-edit",
                 "nano-banana-pro-edit",
                 "qwen-edit-uncensored",
                 "qwen-image-2-1-pro-edit",
@@ -1903,6 +1904,7 @@
                 "nano-banana-2-1-edit",
                 "nano-banana-2-edit",
                 "nano-banana-2-lite-edit",
+                "nano-banana-3-edit",
                 "nano-banana-pro-edit",
                 "qwen-edit-uncensored",
                 "qwen-image-2-1-pro-edit",
@@ -2180,6 +2182,7 @@
                 "nano-banana-2-1-edit",
                 "nano-banana-2-edit",
                 "nano-banana-2-lite-edit",
+                "nano-banana-3-edit",
                 "nano-banana-pro-edit",
                 "qwen-edit-uncensored",
                 "qwen-image-2-1-pro-edit",
@@ -2291,6 +2294,7 @@
                 "nano-banana-2-1-edit",
                 "nano-banana-2-edit",
                 "nano-banana-2-lite-edit",
+                "nano-banana-3-edit",
                 "nano-banana-pro-edit",
                 "qwen-edit-uncensored",
                 "qwen-image-2-1-pro-edit",
@@ -5066,8 +5070,8 @@
     }
   },
   "source": {
-    "sha256": "a12126f7c564398f6e06066006c9f260354a5f8d058d67a58fe4c05c27d7059c",
+    "sha256": "ae9e89930f3afe91bdd1dc14cddf8dd8b6366c1c917bb9f06e017a7e1c0f4424",
     "url": "https://docs.venice.ai/swagger.yaml",
-    "version": "20261208.201617"
+    "version": "20261208.210232"
   }
 }
