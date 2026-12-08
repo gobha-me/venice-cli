@@ -433,7 +433,8 @@ class TestEmbeddingBatchMapping(_EngineBase):
 
     def test_invalid_first_batch_leaves_existing_store_untouched(self):
         write(self.root, "old.py", "1\n")
-        fake, _ = fake_openai()
+        fake = mock.MagicMock()
+        fake.embeddings.create.side_effect = lambda **kw: self.response(kw["input"], [0])
         self.build(fake)
         old_store = _index.store_file(self.store()).read_bytes()
         write(self.root, "a.py", "2\n")
