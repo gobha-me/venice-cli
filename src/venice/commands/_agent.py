@@ -3820,7 +3820,6 @@ def _final_turn(oai, model, messages, base_kwargs, oai_tools, *, budget, ledger,
 def finish_stopped(oai, openai, model, messages, base_kwargs, tools, *, budget, ledger):
     """Try one no-tools wrap-up, then fall back to a local summary."""
     reason = _deadline.reason()
-    print(f"code: stopping ({reason}); requesting a final summary", file=sys.stderr)
     mark = len(messages)
     messages.append({
         "role": "user",
@@ -3830,9 +3829,14 @@ def finish_stopped(oai, openai, model, messages, base_kwargs, tools, *, budget, 
             "unfinished. Distinguish plans from completed work."
         ),
     })
-    if not (ledger is not None and ledger.invalid_pricing) and not (
+    # If a cap has already fired, its forced-final request may itself have
+    # been interrupted. Do not buy a second final turn on the deadline path.
+    if not (ledger is not None and (
+        ledger.invalid_pricing or ledger.over() or ledger.over_tokens()
+    )) and not (
         budget is not None and (budget.hard_blocked or budget.over_bytes(messages))
     ):
+        print(f"code: stopping ({reason}); requesting a final summary", file=sys.stderr)
         try:
             with _deadline.finalizing():
                 resp = _final_turn(
