@@ -234,12 +234,19 @@ class VeniceClient:
                     on_tick(payload)
                 except Exception:
                     pass
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            time.sleep(min(interval, remaining))
+            # Even a bounded sleep can overshoot if the scheduler is busy.
+            # Check again before starting another request; the initial probe
+            # above remains unconditional, including when max_wait is zero.
             if time.monotonic() >= deadline:
-                raise TimeoutError(
-                    f"not ready after {max_wait}s "
-                    f"(last status: {status!r})"
-                )
-            time.sleep(interval)
+                break
+        raise TimeoutError(
+            f"not ready after {max_wait}s "
+            f"(last status: {status!r})"
+        )
 
     def download_url_to_temp(
         self,

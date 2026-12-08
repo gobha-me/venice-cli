@@ -571,6 +571,76 @@ class TestVeniceClient(unittest.TestCase):
         self.assertEqual(len(ticks), 1)
         self.assertEqual(ticks[0]["status"], "PROCESSING")
 
+    def test_poll_retrieve_never_starts_request_at_or_after_deadline(self):
+        cases = (
+            # Budget shorter than the very first interval.
+            (0.125, 0.5, 0, 0, [0], [0.125]),
+            # The last sleep is shortened after an earlier probe.
+            (1, 0.75, 0, 0, [0, 0.75], [0.75, 0.25]),
+            # A scheduler can oversleep even when asked to sleep less.
+            (1, 0.5, 0.75, 0, [0], [0.5]),
+            # Time spent in the first request counts against the budget.
+            (1, 1, 0, 0.25, [0], [0.75]),
+            (0, 1, 0, 0, [0], []),
+        )
+        for budget, interval, oversleep, duration, starts, sleeps in cases:
+            with self.subTest(budget=budget, interval=interval,
+                              oversleep=oversleep, duration=duration):
+                clock = [0.0]
+                actual_starts = []
+                actual_sleeps = []
+
+                def fake_urlopen(req, timeout=None):
+                    actual_starts.append(clock[0])
+                    clock[0] += duration
+                    return FakeResp(200, b'{"status":"PROCESSING"}')
+
+                def fake_sleep(seconds):
+                    actual_sleeps.append(seconds)
+                    clock[0] += seconds + oversleep
+
+                with mock.patch("venice.client.urllib.request.urlopen", fake_urlopen), \
+                     mock.patch("venice.client.time.monotonic", lambda: clock[0]), \
+                     mock.patch("venice.client.time.sleep", fake_sleep):
+                    with self.assertRaisesRegex(TimeoutError, "last status: 'PROCESSING'"):
+                        VeniceClient(api_key="test-fake-key").poll_retrieve(
+                            "/audio/retrieve", {}, interval=interval, max_wait=budget)
+                self.assertEqual(actual_starts, starts)
+                self.assertEqual(actual_sleeps, sleeps)
+
+    def test_poll_retrieve_zero_wait_still_returns_completed_first_probe(self):
+        for ctype, payload, terminal in (
+            ("audio/mpeg", b"finished", ()),
+            ("application/json", b'{"status":"COMPLETED"}', ("COMPLETED",)),
+        ):
+            with self.subTest(ctype=ctype):
+                with mock.patch("venice.client.urllib.request.urlopen",
+                                return_value=FakeResp(200, payload, ctype)) as opened, \
+                     mock.patch("venice.client.time.sleep") as sleep:
+                    result = VeniceClient(api_key="test-fake-key").poll_retrieve(
+                        "/poll", {}, interval=10, max_wait=0, terminal_statuses=terminal)
+                self.assertEqual(result, (ctype, json.loads(payload) if terminal else payload))
+                opened.assert_called_once()
+                sleep.assert_not_called()
+
+    def test_audio_poll_timeout_keeps_retry_hint_and_exit_code(self):
+        from venice.commands import _audio
+
+        stderr = io.StringIO()
+        with mock.patch("venice.client.urllib.request.urlopen",
+                        return_value=FakeResp(200, b'{"status":"PROCESSING"}')) as opened, \
+             mock.patch("venice.client.time.sleep") as sleep, \
+             mock.patch("sys.stderr", stderr):
+            rc = _audio.retrieve_and_save(
+                VeniceClient(api_key="test-fake-key"), "model", "queue",
+                None, 1, 0, False, False,
+                name_prefix="venice-sfx", retry_hint="venice sfx-status queue")
+        self.assertEqual(rc, 7)
+        self.assertIn("not ready after 0.0s (last status: 'PROCESSING'); "
+                      "check later with: venice sfx-status queue", stderr.getvalue())
+        opened.assert_called_once()
+        sleep.assert_not_called()
+
     def test_poll_retrieve_treats_unknown_json_status_as_terminal(self):
         c = VeniceClient(api_key="k")
         body = json.dumps({"status": "FAILED", "reason": "infra"}).encode()
