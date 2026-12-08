@@ -19,7 +19,8 @@ _SECRET_SUFFIXES = _SECRET_NAMES + ("credentials", "secrets", "key")
 _URL_FIELDS = {"downloadurl", "uploadurl", "signedurl", "presignedurl"}
 _SECRET_LABEL = re.compile(
     r"(?i)\b(?:api[ _-]?key|access[ _-]?token|refresh[ _-]?token|"
-    r"password|passwd|client[ _-]?secret|authorization|cookie|secret)"
+    r"password|passwd|client[ _-]?secret|authorization|cookie|secret|token|credential)"
+    r"[\"']?"
     r'\s*[:=]\s*(?:"[^"]*"|\'[^\']*\'|[^\s,;]+)'
 )
 _AUTH = re.compile(r"(?i)\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+")
@@ -39,7 +40,8 @@ def _name(value):
 def _sensitive(name):
     normalized = _name(name)
     return (normalized.endswith(_SECRET_SUFFIXES) or normalized in _URL_FIELDS
-            or normalized in {"auth", "authorizationheader", "databaseurl", "redisurl"})
+            or "authorization" in normalized
+            or normalized in {"auth", "databaseurl", "redisurl"})
 
 
 def _safe_url(match):
@@ -80,6 +82,17 @@ def _clean(value, known, depth=0):
     if isinstance(value, (list, tuple)):
         return [_clean(item, known, depth + 1) for item in value]
     if isinstance(value, str):
+        # Tool-call arguments and some API error fields are JSON encoded inside
+        # strings. Apply the same structural redaction before recording them.
+        if value.lstrip().startswith(("{", "[")):
+            try:
+                embedded = json.loads(value)
+            except (ValueError, RecursionError):
+                pass
+            else:
+                if isinstance(embedded, (dict, list)):
+                    return json.dumps(_clean(embedded, known, depth + 1),
+                                      ensure_ascii=True, allow_nan=False, separators=(",", ":"))
         return _text(value, known)
     if value is None or isinstance(value, bool):
         return value
