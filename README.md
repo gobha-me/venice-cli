@@ -2357,6 +2357,7 @@ The player list (`paplay` -> `aplay` -> `ffplay` -> `mpg123` -> `play`
 | `VENICE_MCP_MEDIA_MCP_READ_MAX_BYTES` | maximum object returned inline by MCP `resources/read` (default `33554432`) |
 | `VENICE_MCP_REMOTE_MAX_SPEND` | hard known-price ceiling for one remote media call (default `0.10`) |
 | `VENICE_MCP_REMOTE_ALLOW_DYNAMIC_SPEND` | explicitly enable unknown-price remote media tools (default false; ceiling must be at least `10`) |
+| `VENICE_TRACE_API` | optional path for redacted per-HTTP-call JSONL diagnostics (equivalent to `--trace-api FILE`; disabled by `--ephemeral`) |
 | `VENICE_USAGE_RAW` | set to `1`/`true`/`yes`/`on` to echo each API response's raw `usage` block to **stderr** as one `usage-raw: {...}` line with `usage` and `venice_meta` from real Venice responses (diagnostic; stdout stays machine-readable) |
 
 Venice response metadata appears as `venice_meta` in chat, code, embed,
@@ -2365,6 +2366,17 @@ JSON null, not zero. Use `venice --show-headers COMMAND ...` to see each
 response's allowlisted headers on stderr, including commands whose existing JSON
 output is an array. Deprecated/replacement models warn on stderr even without
 the flag.
+
+Opt in to `venice --trace-api FILE COMMAND ...` (or add `--trace-api FILE`
+after the command) to append private 0600 JSONL API records. They include
+request/response JSON or SSE event structure, status, allowlisted headers,
+usage, latency, finish reason and API errors. Streamed text is assembled
+before redaction; raw fragments are withheld to prevent split-secret leaks. Binary and multipart bodies are omitted,
+and large responses are bounded. Known API keys, secret-named values, common
+credential syntax and signed URLs are redacted before writing. Free-form text
+can still contain unrecognizable private information: use a private destination
+and avoid enabling tracing for sensitive prompts. `--ephemeral` prevents trace
+writes even when the environment variable or flag is set.
 
 ## Commands at a glance
 

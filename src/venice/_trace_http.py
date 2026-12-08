@@ -5,6 +5,7 @@ import datetime
 import json
 import os
 import sys
+import threading
 import time
 
 from . import _trace_api
@@ -119,10 +120,14 @@ class Call:
         self.started = time.monotonic()
         self.timestamp = datetime.datetime.now(datetime.timezone.utc).isoformat()
         self.method, self.endpoint, self.request = method, endpoint, request
+        self._lock = threading.Lock()
+        self._finished = False
 
-    def finish(self, status, headers, ctype, raw, error=None):
-        if not self.path:
-            return
+    def finish(self, status, headers, ctype, raw, error=None, omitted=False):
+        with self._lock:
+            if self._finished or not self.path:
+                return
+            self._finished = True
         try:
             response = decode(raw, ctype)
             usage, finish = usage_and_finish(response)
@@ -133,8 +138,9 @@ class Call:
                 "timestamp": self.timestamp, "endpoint": self.endpoint,
                 "method": self.method, "request": self.request, "status": status,
                 "headers": headers, "response": response if status < 400 else None,
-                "response_omitted": raw is not None and response is None,
-                "stream_text": stream_text, "usage": usage, "latency_ms": round((time.monotonic() - self.started) * 1000, 3),
+                "response_omitted": omitted or (raw is not None and response is None),
+                "stream_text": stream_text, "usage": usage,
+                "latency_ms": round((time.monotonic() - self.started) * 1000, 3),
                 "finish_reason": finish,
                 "error_body": response if status >= 400 and response is not None else error,
             }, self.key)
