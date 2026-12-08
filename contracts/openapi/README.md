@@ -5,6 +5,18 @@ curated CLI surface. `implementation.json` classifies top-level request fields;
 it does not imply that every nested message option has a CLI flag. See
 `CONTRIBUTING.md` for the refresh and drift-check procedure.
 
+`mcp-surface.json` separately records the tool inventory returned by local MCP
+`list_tools` sessions for the stdio, minimal HTTP, and media HTTP profiles.
+Descriptions are compared exactly as served, including whitespace. After an
+intentional surface change, regenerate with the MCP extra installed:
+
+```sh
+PYTHONPATH=src python scripts/mcp_surface.py contracts/openapi/mcp-surface.json
+```
+
+The generator uses a placeholder client and never calls a Venice tool. The
+snapshot comparison runs in `tests/test_mcp_surface.py`.
+
 ## 2026-12-08 (December upstream drift)
 
 Reviewed public Swagger version `20261207.151404`, SHA-256
