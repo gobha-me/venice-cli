@@ -76,3 +76,80 @@ class TestTraceWriter(unittest.TestCase):
         with self.assertRaises(OSError):
             _trace_api.append(credential, {"n": 1}, "test-fake-key")
         self.assertFalse(credential.exists())
+
+
+class TestStdlibTrace(unittest.TestCase):
+    def setUp(self):
+        from tests._venice_fake_server import FakeVenice
+        from tests.test_fake_server import _PROXY_VARS
+        patch = mock.patch.dict(os.environ, dict(_PROXY_VARS, VENICE_TRACE_API=""))
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.api = FakeVenice().start()
+        self.addCleanup(self.api.stop)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.path = self.root / "trace.jsonl"
+        self.api.response_headers = {"X-Request-Id": "fixture-req",
+                                     "Authorization": "Bearer fixture-header"}
+
+    def rows(self):
+        return [json.loads(line) for line in self.path.read_text().splitlines()]
+
+    def test_stdlib_success_asset_and_error_records(self):
+        from venice.client import VeniceClient, VeniceAPIError
+        with mock.patch.dict(os.environ, VENICE_TRACE_API=str(self.path)):
+            client = VeniceClient("test-fake-key", base_url=self.api.base_url)
+            client.post_json("/image/generate", {"prompt": "hello", "api_key": "fixture-extra"})
+            with self.assertRaises(VeniceAPIError):
+                client.get_json("/not-found")
+        success, error = self.rows()
+        self.assertEqual((success["endpoint"], success["method"], success["status"]),
+                         ("/image/generate", "POST", 200))
+        self.assertEqual(success["request"]["body"]["prompt"], "hello")
+        self.assertEqual(success["headers"]["x-request-id"], "fixture-req")
+        self.assertIsNone(success["usage"])
+        self.assertGreaterEqual(success["latency_ms"], 0)
+        self.assertIn("timestamp", success)
+        self.assertEqual(error["status"], 404)
+        self.assertEqual(error["error_body"]["error"]["code"], "NOT_FOUND")
+        raw = self.path.read_text()
+        for secret in ("test-fake-key", "fixture-extra", "fixture-header"):
+            self.assertNotIn(secret, raw)
+        self.assertNotIn("authorization", success["headers"])
+
+    def test_cli_flag_and_env_are_opt_in(self):
+        import subprocess
+        import sys
+        env = dict(os.environ, HOME=str(self.root), VENICE_API_KEY="test-fake-key",
+                   VENICE_BASE_URL=self.api.base_url)
+        command = [sys.executable, "-m", "venice", "balance", "--json"]
+        result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(self.path.exists())
+        result = subprocess.run(command + ["--trace-api", str(self.path)],
+                                env=env, capture_output=True, text=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.rows()[0]["endpoint"], "/api_keys/rate_limits")
+        env["VENICE_TRACE_API"] = str(self.path)
+        result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self.rows()), 2)
+
+    def test_ephemeral_disables_even_env_and_explicit_trace(self):
+        import importlib.util
+        import subprocess
+        import sys
+        if importlib.util.find_spec("openai") is None:
+            self.skipTest("SDK not installed")
+        self.api.reply("hello")
+        env = dict(os.environ, HOME=str(self.root), VENICE_API_KEY="test-fake-key",
+                   VENICE_BASE_URL=self.api.base_url, VENICE_TRACE_API=str(self.path))
+        result = subprocess.run(
+            [sys.executable, "-m", "venice", "chat", "hello", "--ephemeral",
+             "--trace-api", str(self.path), "--no-stream"],
+            env=env, capture_output=True, text=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("/models", self.api.paths)
+        self.assertFalse(self.path.exists())
