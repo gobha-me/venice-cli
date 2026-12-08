@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import collections
 import contextlib
+import contextvars
 import io
 import itertools
 import json
@@ -39,7 +40,7 @@ from typing import Callable, Dict, List, NamedTuple, Optional, Tuple
 
 # Aliased: a bare `config` would be shadowed by the `config=None` keyword argument
 # that `browser_tools` (and its callers) already take further down this module.
-from .. import _numeric
+from .. import _deadline, _numeric
 from .. import config as _config
 from .. import userconfig
 from . import _exec
@@ -2119,7 +2120,8 @@ def run_web_search(oai, model: str, query: str, *, mode: str = "on",
     if not query:
         return {"status": "error", "message": "web_search requires a non-empty 'query'"}
     _t0 = time.monotonic()  # #99: this ledger is a throwaway, but a documented exception
-    resp = oai.chat.completions.create(  # costs more to reason about than the one line
+    resp = _deadline.completion(
+        oai,
         model=model,
         messages=[{"role": "user", "content": query}],
         extra_body={
@@ -3482,7 +3484,7 @@ def _prompt_yes() -> str:
     # did) rather than arming a steer the operator can't see while waiting to answer.
     from . import _steer
     try:
-        with _steer.default_sigint():
+        with _steer.default_sigint(), _deadline.work():
             ans = input("Proceed? [y]es / [a]ll (accept rest) / [N]o ").strip().lower()
     except EOFError:
         return "no"
@@ -3518,7 +3520,13 @@ def _invoke_tool(tool: Tool, arguments: dict, *, confirm: bool, runtime=None):
     kwargs = {"confirm": confirm}
     if tool.contextual:
         kwargs["runtime"] = runtime
-    return tool.invoke(arguments, **kwargs)
+    if tool.category == "agent" or (tool.category == "fs" and "write" in tool.tags):
+        # Nested loops guard their own waits. Complete local write transactions
+        # before honoring a stop so multi-file edits cannot be cut in half.
+        _deadline.check()
+        return tool.invoke(arguments, **kwargs)
+    with _deadline.work():
+        return tool.invoke(arguments, **kwargs)
 
 
 def _visible_tool_result(result) -> dict:
@@ -3607,6 +3615,8 @@ def _run_one_call(
       WALL clock; it is deliberately not a hole here.
     * a tool that raised (the window closes in `finally`).
     """
+    if _deadline.reason() is not None:
+        return _stopped_tool_result("tool not executed")
     tool = dispatch.get(tc.function.name)
     if tool is None:
         return {"status": "error", "message": f"unknown tool {tc.function.name!r}"}
@@ -3629,12 +3639,18 @@ def _run_one_call(
         return _resolve_spend(
             tool, arguments, result, gate, window=window, runtime=runtime
         )
+    except _deadline.Stop:
+        return _stopped_tool_result("tool did not finish")
     finally:
         # One flush per CALL, after any confirm re-invoke, on every path out of here
         # including the raise above. `tool.name` rather than `tc.function.name`:
         # identical by construction of `dispatch_map`, but the tool's is canonical.
         if on_tool is not None:
             on_tool(tool.name, window[0])
+
+
+def _stopped_tool_result(message):
+    return {"status": "error", "message": f"session stopping; {message}"}
 
 
 def _dispatch_parallel(
@@ -3701,22 +3717,45 @@ def _dispatch_parallel(
     # Parallel batch: subagent calls run concurrently on a bounded pool.
     if par_idx:
         workers = min(_max_parallel(), len(par_idx))
-        with ThreadPoolExecutor(
+        ex = ThreadPoolExecutor(
             max_workers=workers, thread_name_prefix="venice-subagent"
-        ) as ex:
+        )
+        try:
             futs = {
                 ex.submit(
-                    _run_one_call, tool_calls[i], dispatch, gate,
+                    contextvars.copy_context().run, _run_one_call,
+                    tool_calls[i], dispatch, gate,
                     on_tool=on_tool, runtime=runtime,
                 ): i
                 for i in par_idx
             }
-            try:
-                for fut in as_completed(futs):
-                    results[futs[fut]] = fut.result()
-            except BaseException:  # incl. KeyboardInterrupt on the main thread (#79)
+            pending = iter(as_completed(futs))
+            while True:
+                try:
+                    with _deadline.work():
+                        fut = next(pending, None)
+                except _deadline.Stop:
+                    # Keep completed results, cancel queued work and explicitly
+                    # account for anything still running in the transcript.
+                    for future, i in futs.items():
+                        if future.cancel() or future.cancelled():
+                            results[i] = _stopped_tool_result("tool not executed")
+                        elif future.done():
+                            results[i] = future.result()
+                        else:
+                            results[i] = _stopped_tool_result("tool still in flight")
+                    break
+                if fut is None:
+                    break
+                results[futs[fut]] = fut.result()
+        except BaseException:  # incl. KeyboardInterrupt on the main thread (#79)
+            ex.shutdown(wait=True, cancel_futures=True)
+            raise
+        else:
+            if _deadline.reason() is not None:
                 ex.shutdown(wait=False, cancel_futures=True)
-                raise
+            else:
+                ex.shutdown()
 
     # Serial remainder, in original order (paid tools + the confirm gate stay unchanged).
     for i in ser_idx:
@@ -3760,6 +3799,70 @@ def _emit_final(resp, json_out: bool) -> int:
 
     _chat._print_citations(getattr(resp, "venice_parameters", None))
     return 0
+
+
+def _final_turn(oai, model, messages, base_kwargs, oai_tools, *, budget, ledger, show):
+    started = time.monotonic()
+    with _Spinner("finishing", enabled=show):
+        resp = _deadline.completion(
+            oai, model=model, messages=messages, tools=oai_tools,
+            tool_choice="none", **base_kwargs,
+        )
+    if budget is not None:
+        budget.observe(getattr(resp, "usage", None), messages)
+    if ledger is not None:
+        ledger.record(getattr(resp, "usage", None), seconds=time.monotonic() - started)
+    msg = resp.choices[0].message if getattr(resp, "choices", None) else None
+    messages.append(_assistant_dict(msg))
+    return resp
+
+
+def finish_stopped(oai, openai, model, messages, base_kwargs, tools, *, budget, ledger):
+    """Try one no-tools wrap-up, then fall back to a local summary."""
+    reason = _deadline.reason()
+    mark = len(messages)
+    messages.append({
+        "role": "user",
+        "content": (
+            "The session is stopping now. Do not call tools. Briefly summarize the work "
+            "actually completed, any verification already performed, and what is still "
+            "unfinished. Distinguish plans from completed work."
+        ),
+    })
+    # If a cap has already fired, its forced-final request may itself have
+    # been interrupted. Do not buy a second final turn on the deadline path.
+    if not (ledger is not None and (
+        ledger.invalid_pricing or ledger.over() or ledger.over_tokens()
+    )) and not (
+        budget is not None and (budget.hard_blocked or budget.over_bytes(messages))
+    ):
+        print(f"code: stopping ({reason}); requesting a final summary", file=sys.stderr)
+        try:
+            with _deadline.finalizing():
+                resp = _final_turn(
+                    oai, model, messages, base_kwargs, to_openai_tools(tools),
+                    budget=budget, ledger=ledger, show=True,
+                )
+        except (_deadline.Stop, openai.OpenAIError):
+            pass
+        else:
+            if messages[-1].get("content"):
+                return _emit_final(resp, json_out=False)
+
+    del messages[mark:]
+    results = [m["name"] for m in messages if m.get("role") == "tool" and m.get("name")]
+    summary = f"Session stopped ({reason}) before the model returned a final summary."
+    if results:
+        summary += f" Last recorded tool results: {', '.join(results[-5:])}."
+    last = next(
+        (m["content"] for m in reversed(messages)
+         if m.get("role") == "assistant" and m.get("content")),
+        None,
+    )
+    if last:
+        summary += f"\n\nLast assistant message:\n{last}"
+    print(summary)
+    return 1
 
 
 def run_loop(
@@ -3860,28 +3963,13 @@ def run_loop(
         if budget is not None and budget.hard_blocked:
             return 2
         print(reason, file=sys.stderr)
-        _t0 = time.monotonic()
-        with _Spinner("finishing", enabled=show):
-            resp = oai.chat.completions.create(
-                model=model,
-                messages=messages,
-                tools=oai_tools,
-                tool_choice="none",
-                **base_kwargs,
-            )
-        if budget is not None:
-            budget.observe(getattr(resp, "usage", None), messages)
-        if ledger is not None:
-            # #99: caller-stamped, like every other window in this file. NOT added to
-            # `elapsed_seconds` -- that is `record_turn`'s job at the command level, and
-            # stamping it here too would double-count the same wall time.
-            ledger.record(getattr(resp, "usage", None),
-                          seconds=time.monotonic() - _t0)
-        msg = resp.choices[0].message if getattr(resp, "choices", None) else None
-        messages.append(_assistant_dict(msg))
-        return emit_final(resp)
+        return emit_final(_final_turn(
+            oai, model, messages, base_kwargs, oai_tools,
+            budget=budget, ledger=ledger, show=show,
+        ))
 
     while True:
+        _deadline.check()
         # Mid-run steering (#78): drain any queued steers at the checkpoint boundary
         # (all prior tool results are appended, so a user turn here is contract-valid)
         # and consume them as tagged user turns before the next model call. Placed
@@ -3934,7 +4022,8 @@ def run_loop(
             return 2
         _t0 = time.monotonic()
         with _Spinner("thinking", enabled=show):
-            resp = oai.chat.completions.create(
+            resp = _deadline.completion(
+                oai,
                 model=model,
                 messages=messages,
                 tools=oai_tools,
@@ -4015,6 +4104,7 @@ def run_loop(
                 followups.extend(_tool_followups(result))
             messages.extend(followups)
 
+        _deadline.check()
         if cache_event is not None and cache_event.action == "stop":
             # The assistant tool-call message must receive one result per call before
             # another assistant message is legal. Once that contract is satisfied,

@@ -33,6 +33,7 @@ import sys
 from contextlib import contextmanager
 from typing import Callable, List, Optional
 
+from .. import _deadline
 from . import _mailbox
 
 # Written by the handler on the first Ctrl+C so the operator sees that the interrupt
@@ -125,7 +126,7 @@ def _read_steer_line(prompt: Optional[Callable[[str], str]] = None) -> str:
     ``input`` resolved at call time (so a test's patched ``input`` is honored).
     """
     reader = prompt if prompt is not None else input
-    with default_sigint():
+    with default_sigint(), _deadline.work():
         try:
             return reader(_PROMPT)
         except EOFError:
@@ -142,12 +143,13 @@ def _make_drain(session_id, state: _Pending,
     """
 
     def _drain() -> List[str]:
-        out = _mailbox.drain(session_id) if session_id else []
+        line = ""
         if state.requested:
             state.requested = False
             line = _read_steer_line(prompt)
-            if line and line.strip():
-                out.append(line)
+        out = _mailbox.drain(session_id) if session_id else []
+        if line and line.strip():
+            out.append(line)
         return out
 
     return _drain

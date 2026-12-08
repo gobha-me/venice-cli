@@ -19,7 +19,7 @@ import os
 import sys
 from pathlib import Path
 
-from . import _numeric, config
+from . import _deadline, _numeric, config
 
 
 class ConfigError(Exception):
@@ -495,6 +495,7 @@ _COMMAND_MAP = {
         "web_search_model": ("web_search_model", str),  # #77: supportsWebSearch model override
         "max_tool_calls": ("max_tool_calls", int),
         "exec_timeout": ("exec_timeout", int),
+        "deadline": ("deadline", _deadline.seconds),
         "auto_compact": ("auto_compact", _as_bool),
         "compact_threshold": ("compact_threshold", int),
         "compact_keep_turns": ("compact_keep_turns", int),
