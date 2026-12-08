@@ -111,6 +111,8 @@ class FakeVenice:
         self.transcription = {"text": "hello world", "timestamps": {"word": [
             {"word": "hello", "start": 0.0, "end": 0.5}]}}
         self.transcription_status = 200
+        self.responses_events = None
+        self.responses_pause = None
         self.responses_payload = {
             "id": "resp_fixture", "object": "response", "status": "completed",
             "model": "llama-3.3-70b",
@@ -370,7 +372,10 @@ def _make_handler(api: FakeVenice):
         def do_POST(self):  # noqa: N802 - stdlib hook name
             path, _, body = self._dispatch("POST")
             if path == "/responses":
-                self._send_json(api.responses_payload)
+                if body.get("stream"):
+                    self._send_response_events()
+                else:
+                    self._send_json(api.responses_payload)
             elif path == "/audio/transcriptions":
                 if api.transcription_status != 200:
                     self._send_json({"error": {"message": "fixture failure"}},
@@ -402,6 +407,27 @@ def _make_handler(api: FakeVenice):
                     self._send_completion(scripted, model)
             else:
                 self._send_404(path)
+
+        def _send_response_events(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Connection", "close")
+            for name, value in api.response_headers.items():
+                self.send_header(name, value)
+            self.end_headers()
+            events = api.responses_events
+            if events is None:
+                events = [
+                    {"type": "response.output_text.delta", "delta": "ans"},
+                    {"type": "response.output_text.delta", "delta": "wer"},
+                    {"type": "response.completed", "response": api.responses_payload},
+                ]
+            for i, event in enumerate(events):
+                self.wfile.write(("event: " + event["type"] + "\n"
+                                 + "data: " + json.dumps(event) + "\n\n").encode())
+                self.wfile.flush()
+                if i == 0 and api.responses_pause is not None:
+                    api.responses_pause.wait(10)
 
         # -- chat completions ----------------------------------------------
 

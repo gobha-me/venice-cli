@@ -4,6 +4,8 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import select
+import threading
 import sys
 import tempfile
 import unittest
@@ -75,6 +77,48 @@ class TestResponses(_NoProxyCase):
         result = self.run_cli("--image", str(path))
         self.assertEqual(result.returncode, 2)
         self.assertNotIn("/responses", self.api.paths)
+
+    def test_streamed_text_and_full_terminal_json(self):
+        result = self.run_cli("--stream")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), "answer")
+        self.assertTrue(self.api.bodies("/responses")[0]["stream"])
+        result = self.run_cli("--stream", "--json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        doc = json.loads(result.stdout)
+        self.assertEqual(doc["output"], self.api.responses_payload["output"])
+        self.assertEqual(doc["venice_meta"]["x-venice-responses-lane"], "native")
+
+    def test_stream_failed_and_truncated_do_not_succeed(self):
+        payload = dict(self.api.responses_payload, status="failed")
+        for events in ([{"type": "response.failed", "response": payload}],
+                       [{"type": "response.output_text.delta", "delta": "partial"}]):
+            with self.subTest(events=events):
+                self.api.responses_events = events
+                result = self.run_cli("--stream")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertTrue(self.api.bodies("/responses")[-1]["stream"])
+
+    def test_stream_deltas_arrive_before_terminal_event(self):
+        self.api.responses_pause = threading.Event()
+        env = dict(os.environ, HOME=str(self.home), VENICE_API_KEY="test-fake-key",
+                   VENICE_BASE_URL=self.api.base_url)
+        proc = subprocess.Popen(
+            [sys.executable, "-m", "venice", "responses", "hello", "--stream"],
+            env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            ready, _, _ = select.select([proc.stdout], [], [], 5)
+            self.assertTrue(ready, "first delta was buffered until stream completion")
+            self.assertEqual(os.read(proc.stdout.fileno(), 3), b"ans")
+            self.api.responses_pause.set()
+            rest, err = proc.communicate(timeout=15)
+            self.assertEqual(proc.returncode, 0, err.decode())
+            self.assertEqual(rest.strip(), b"wer")
+        finally:
+            self.api.responses_pause.set()
+            if proc.poll() is None:
+                proc.kill()
+                proc.communicate()
 
     def test_usage_shape_cost_and_cache_subsets(self):
         ledger = _agent.CostLedger()
