@@ -27,7 +27,9 @@ class TestTraceWriter(unittest.TestCase):
                               "https://example.test/file?sig=fixture-signature"}],
                 "image_url": {"url": "data:image/png;base64,ZmFrZQ=="},
                 "download_url": "https://example.test/fixture-presigned",
-                "tool": {"access_token": "fixture-token"},
+                "tool": {"access_token": "fixture-token",
+                         "arguments": json.dumps({"password": "fixture-json-secret", "safe": 42})},
+                "notes": 'inline "api_key": "fixture-inline-secret"',
             },
             "response": {"images": ["ZmFrZQ=="], "text": "ok"},
             "error_body": {"detail": "Authorization: Bearer fixture-error; env fixture-env"},
@@ -38,10 +40,12 @@ class TestTraceWriter(unittest.TestCase):
         text = self.path.read_text()
         for secret in ("fixture-auth", "fixture-other-key", "fixture-client", "test-fake-key",
                        "fixture-password", "fixture-signature", "fixture-presigned",
-                       "fixture-token", "ZmFrZQ==", "fixture-error", "fixture-env"):
+                       "fixture-token", "fixture-json-secret", "fixture-inline-secret",
+                       "ZmFrZQ==", "fixture-error", "fixture-env"):
             self.assertNotIn(secret, text)
         doc = json.loads(text)
         self.assertEqual(doc["request"]["messages"][0]["content"].split()[0], "hello")
+        self.assertEqual(json.loads(doc["request"]["tool"]["arguments"])["safe"], 42)
         self.assertEqual(doc["usage"]["prompt_tokens"], 12)
         self.assertEqual(doc["response"]["text"], "ok")
         self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), 0o600)
