@@ -1,7 +1,7 @@
 """`venice upscale` -- upscale an image via /image/upscale (sync).
 
-`/image/generate` caps width/height at 1280, so large environment art is made
-≤1280 then upscaled here (e.g. ×2: 960×540 -> 1920×1080). The input image is
+Use this to enlarge generated art beyond the selected model's native size
+(e.g. ×2: 960×540 -> 1920×1080). The input image is
 sent as a base64 string in a JSON body; the endpoint returns raw image/png
 bytes (not the base64 array `/image/generate` returns), so we use the client's
 bytes-or-json path. Pricing is dynamic (Venice bills $0.001-$10.00 per call),
@@ -78,8 +78,8 @@ def register(subparsers) -> None:
         help="Upscale an image via /image/upscale (sync).",
         description=(
             "Upscales an image by a factor of 2 or 4 (default 2). Use this to "
-            "take generated art above the 1280px "
-            "generate cap, e.g. `venice upscale env.png --scale 2` -> 2x. Pricing "
+            "take generated art beyond the selected model's native size, "
+            "e.g. `venice upscale env.png --scale 2` -> 2x. Pricing "
             "is dynamic; the balance is shown and you confirm before the charge."
         ),
     )

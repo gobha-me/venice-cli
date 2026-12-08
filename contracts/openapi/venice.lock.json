@@ -329,6 +329,12 @@
               "minLength": 1,
               "type": "string"
             },
+            "reference_audio_urls": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
             "speed": {
               "maximum": 4,
               "minimum": 0.25,
@@ -888,6 +894,22 @@
                             "nullable": true
                           }
                         ]
+                      },
+                      "extra_content": {
+                        "nullable": true,
+                        "properties": {
+                          "google": {
+                            "nullable": true,
+                            "properties": {
+                              "thought_signature": {
+                                "nullable": true,
+                                "type": "string"
+                              }
+                            },
+                            "type": "object"
+                          }
+                        },
+                        "type": "object"
                       },
                       "name": {
                         "nullable": true,
@@ -1486,6 +1508,13 @@
                 },
                 "strip_thinking_response": {
                   "type": "boolean"
+                },
+                "web_search_provider": {
+                  "enum": [
+                    "brave",
+                    "exa"
+                  ],
+                  "type": "string"
                 }
               },
               "type": "object"
@@ -1667,18 +1696,8 @@
               "type": "string"
             },
             "aspect_ratio": {
-              "enum": [
-                "16:9",
-                "1:1",
-                "21:9",
-                "2:3",
-                "3:2",
-                "3:4",
-                "4:3",
-                "4:5",
-                "9:16",
-                "auto"
-              ],
+              "maxLength": 32,
+              "pattern": "^(?:auto|\\d+(?:\\.\\d+)?:\\d+(?:\\.\\d+)?)$",
               "type": "string"
             },
             "disable_prompt_optimization_thinking": {
@@ -1708,17 +1727,26 @@
               "enum": [
                 "firered-image-edit",
                 "flux-2-max-edit",
+                "flux-3-1-image-edit",
+                "flux-3-1-image-fast-edit",
                 "flux-3-image-edit",
                 "gpt-image-1-5-edit",
                 "gpt-image-2-5-flare-edit",
                 "gpt-image-2-5-sunburst-edit",
+                "gpt-image-2-6-flare-edit",
+                "gpt-image-2-6-sunburst-edit",
                 "gpt-image-2-edit",
                 "grok-imagine-edit",
                 "grok-imagine-image-2-0-edit",
-                "grok-imagine-quality-edit",
                 "ideogram-v4-5-edit",
+                "ideogram-v4-6-edit",
+                "kling-v4-image-edit",
+                "krea-3-edit",
                 "luma-uni-1-edit",
                 "luma-uni-1-max-edit",
+                "mai-image-2-7-edit",
+                "mai-image-2-7-flash-edit",
+                "minimax-h3-image-edit",
                 "muse-image-edit",
                 "nano-banana-2-1-edit",
                 "nano-banana-2-edit",
@@ -1732,6 +1760,7 @@
                 "qwen-image-3-edit",
                 "qwen-image-3-pro-edit",
                 "seedream-v4-edit",
+                "seedream-v5-5-edit",
                 "seedream-v5-lite-edit",
                 "seedream-v5-pro-edit",
                 "wan-2-7-pro-edit"
@@ -1780,18 +1809,8 @@
               "type": "string"
             },
             "aspect_ratio": {
-              "enum": [
-                "16:9",
-                "1:1",
-                "21:9",
-                "2:3",
-                "3:2",
-                "3:4",
-                "4:3",
-                "4:5",
-                "9:16",
-                "auto"
-              ],
+              "maxLength": 32,
+              "pattern": "^(?:auto|\\d+(?:\\.\\d+)?:\\d+(?:\\.\\d+)?)$",
               "type": "string"
             },
             "disable_prompt_optimization_thinking": {
@@ -1821,17 +1840,26 @@
               "enum": [
                 "firered-image-edit",
                 "flux-2-max-edit",
+                "flux-3-1-image-edit",
+                "flux-3-1-image-fast-edit",
                 "flux-3-image-edit",
                 "gpt-image-1-5-edit",
                 "gpt-image-2-5-flare-edit",
                 "gpt-image-2-5-sunburst-edit",
+                "gpt-image-2-6-flare-edit",
+                "gpt-image-2-6-sunburst-edit",
                 "gpt-image-2-edit",
                 "grok-imagine-edit",
                 "grok-imagine-image-2-0-edit",
-                "grok-imagine-quality-edit",
                 "ideogram-v4-5-edit",
+                "ideogram-v4-6-edit",
+                "kling-v4-image-edit",
+                "krea-3-edit",
                 "luma-uni-1-edit",
                 "luma-uni-1-max-edit",
+                "mai-image-2-7-edit",
+                "mai-image-2-7-flash-edit",
+                "minimax-h3-image-edit",
                 "muse-image-edit",
                 "nano-banana-2-1-edit",
                 "nano-banana-2-edit",
@@ -1845,6 +1873,7 @@
                 "qwen-image-3-edit",
                 "qwen-image-3-pro-edit",
                 "seedream-v4-edit",
+                "seedream-v5-5-edit",
                 "seedream-v5-lite-edit",
                 "seedream-v5-pro-edit",
                 "wan-2-7-pro-edit"
@@ -1938,7 +1967,7 @@
             },
             "height": {
               "exclusiveMinimum": true,
-              "maximum": 1280,
+              "maximum": 4096,
               "minimum": 0,
               "type": "integer"
             },
@@ -2032,7 +2061,7 @@
             },
             "width": {
               "exclusiveMinimum": true,
-              "maximum": 1280,
+              "maximum": 4096,
               "minimum": 0,
               "type": "integer"
             }
@@ -2059,18 +2088,8 @@
               "type": "string"
             },
             "aspect_ratio": {
-              "enum": [
-                "16:9",
-                "1:1",
-                "21:9",
-                "2:3",
-                "3:2",
-                "3:4",
-                "4:3",
-                "4:5",
-                "9:16",
-                "auto"
-              ],
+              "maxLength": 32,
+              "pattern": "^(?:auto|\\d+(?:\\.\\d+)?:\\d+(?:\\.\\d+)?)$",
               "type": "string"
             },
             "disable_prompt_optimization_thinking": {
@@ -2098,15 +2117,26 @@
               "enum": [
                 "firered-image-edit",
                 "flux-2-max-edit",
+                "flux-3-1-image-edit",
+                "flux-3-1-image-fast-edit",
                 "flux-3-image-edit",
                 "gpt-image-1-5-edit",
                 "gpt-image-2-5-flare-edit",
                 "gpt-image-2-5-sunburst-edit",
+                "gpt-image-2-6-flare-edit",
+                "gpt-image-2-6-sunburst-edit",
                 "gpt-image-2-edit",
                 "grok-imagine-edit",
                 "grok-imagine-image-2-0-edit",
-                "grok-imagine-quality-edit",
                 "ideogram-v4-5-edit",
+                "ideogram-v4-6-edit",
+                "kling-v4-image-edit",
+                "krea-3-edit",
+                "luma-uni-1-edit",
+                "luma-uni-1-max-edit",
+                "mai-image-2-7-edit",
+                "mai-image-2-7-flash-edit",
+                "minimax-h3-image-edit",
                 "muse-image-edit",
                 "nano-banana-2-1-edit",
                 "nano-banana-2-edit",
@@ -2120,6 +2150,7 @@
                 "qwen-image-3-edit",
                 "qwen-image-3-pro-edit",
                 "seedream-v4-edit",
+                "seedream-v5-5-edit",
                 "seedream-v5-lite-edit",
                 "seedream-v5-pro-edit",
                 "wan-2-7-pro-edit"
@@ -2175,18 +2206,8 @@
               "type": "string"
             },
             "aspect_ratio": {
-              "enum": [
-                "16:9",
-                "1:1",
-                "21:9",
-                "2:3",
-                "3:2",
-                "3:4",
-                "4:3",
-                "4:5",
-                "9:16",
-                "auto"
-              ],
+              "maxLength": 32,
+              "pattern": "^(?:auto|\\d+(?:\\.\\d+)?:\\d+(?:\\.\\d+)?)$",
               "type": "string"
             },
             "disable_prompt_optimization_thinking": {
@@ -2207,15 +2228,26 @@
               "enum": [
                 "firered-image-edit",
                 "flux-2-max-edit",
+                "flux-3-1-image-edit",
+                "flux-3-1-image-fast-edit",
                 "flux-3-image-edit",
                 "gpt-image-1-5-edit",
                 "gpt-image-2-5-flare-edit",
                 "gpt-image-2-5-sunburst-edit",
+                "gpt-image-2-6-flare-edit",
+                "gpt-image-2-6-sunburst-edit",
                 "gpt-image-2-edit",
                 "grok-imagine-edit",
                 "grok-imagine-image-2-0-edit",
-                "grok-imagine-quality-edit",
                 "ideogram-v4-5-edit",
+                "ideogram-v4-6-edit",
+                "kling-v4-image-edit",
+                "krea-3-edit",
+                "luma-uni-1-edit",
+                "luma-uni-1-max-edit",
+                "mai-image-2-7-edit",
+                "mai-image-2-7-flash-edit",
+                "minimax-h3-image-edit",
                 "muse-image-edit",
                 "nano-banana-2-1-edit",
                 "nano-banana-2-edit",
@@ -2229,6 +2261,7 @@
                 "qwen-image-3-edit",
                 "qwen-image-3-pro-edit",
                 "seedream-v4-edit",
+                "seedream-v5-5-edit",
                 "seedream-v5-lite-edit",
                 "seedream-v5-pro-edit",
                 "wan-2-7-pro-edit"
@@ -2341,6 +2374,7 @@
           "additionalProperties": false,
           "properties": {
             "model": {
+              "deprecated": true,
               "type": "string"
             },
             "queue_id": {
@@ -2348,7 +2382,6 @@
             }
           },
           "required": [
-            "model",
             "queue_id"
           ],
           "type": "object"
@@ -2464,6 +2497,13 @@
               "minimum": 0,
               "type": "number"
             },
+            "draft": {
+              "type": "boolean"
+            },
+            "draft_task_id": {
+              "format": "uuid",
+              "type": "string"
+            },
             "duration": {
               "enum": [
                 "-1",
@@ -2491,7 +2531,22 @@
                 "29s",
                 "2s",
                 "30s",
+                "31s",
+                "32s",
+                "33s",
+                "34s",
+                "35s",
+                "36s",
+                "37s",
+                "38s",
+                "39s",
                 "3s",
+                "40s",
+                "41s",
+                "42s",
+                "43s",
+                "44s",
+                "45s",
                 "4s",
                 "5s",
                 "6s",
@@ -2543,6 +2598,37 @@
               "maximum": 1,
               "minimum": 0,
               "type": "number"
+            },
+            "hdr": {
+              "type": "boolean"
+            },
+            "image_references": {
+              "items": {
+                "properties": {
+                  "audio_url": {
+                    "type": "string"
+                  },
+                  "image_url": {
+                    "type": "string"
+                  },
+                  "ref_name": {
+                    "type": "string"
+                  },
+                  "type": {
+                    "enum": [
+                      "background",
+                      "subject"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "image_url"
+                ],
+                "type": "object"
+              },
+              "maxItems": 50,
+              "type": "array"
             },
             "image_strength": {
               "maximum": 1,
@@ -2633,7 +2719,7 @@
               "items": {
                 "type": "string"
               },
-              "maxItems": 30,
+              "maxItems": 50,
               "type": "array"
             },
             "reference_video_urls": {
@@ -2705,6 +2791,27 @@
               ],
               "type": "integer"
             },
+            "video_references": {
+              "items": {
+                "properties": {
+                  "audio_url": {
+                    "type": "string"
+                  },
+                  "ref_name": {
+                    "type": "string"
+                  },
+                  "video_url": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "video_url"
+                ],
+                "type": "object"
+              },
+              "maxItems": 5,
+              "type": "array"
+            },
             "video_url": {
               "type": "string"
             }
@@ -2745,6 +2852,13 @@
             "audio": {
               "type": "boolean"
             },
+            "draft": {
+              "type": "boolean"
+            },
+            "draft_task_id": {
+              "format": "uuid",
+              "type": "string"
+            },
             "duration": {
               "enum": [
                 "-1",
@@ -2772,7 +2886,22 @@
                 "29s",
                 "2s",
                 "30s",
+                "31s",
+                "32s",
+                "33s",
+                "34s",
+                "35s",
+                "36s",
+                "37s",
+                "38s",
+                "39s",
                 "3s",
+                "40s",
+                "41s",
+                "42s",
+                "43s",
+                "44s",
+                "45s",
                 "4s",
                 "5s",
                 "6s",
@@ -2785,6 +2914,12 @@
               "type": "string"
             },
             "enhancement_model": {
+              "type": "string"
+            },
+            "hdr": {
+              "type": "boolean"
+            },
+            "image_url": {
               "type": "string"
             },
             "model": {
@@ -2862,6 +2997,7 @@
               "type": "boolean"
             },
             "model": {
+              "deprecated": true,
               "type": "string"
             },
             "queue_id": {
@@ -2869,7 +3005,6 @@
             }
           },
           "required": [
-            "model",
             "queue_id"
           ],
           "type": "object"
@@ -2878,8 +3013,8 @@
     }
   },
   "source": {
-    "sha256": "11e9fead672ea14e0f3e878fd48c62d72bc7aa2fd583e66048a2d03649d76d9b",
+    "sha256": "9318889ed5446dfb387949715ca937a0a0b6da2804633329dfcfd7c97dc9d925",
     "url": "https://docs.venice.ai/swagger.yaml",
-    "version": "20261026.193006"
+    "version": "20261207.151404"
   }
 }

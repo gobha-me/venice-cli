@@ -13,6 +13,7 @@ before the charge.
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 from pathlib import Path
 from typing import List, Optional
@@ -40,7 +41,8 @@ CONTRACT_DEFAULT_MAX_INPUT_IMAGES = 3
 MAX_PROMPT = 32768
 URL_DEFAULT_STEM = "venice-edit"
 
-ASPECT_RATIOS = ["auto", "1:1", "3:2", "16:9", "21:9", "9:16", "2:3", "3:4", "4:5"]
+ASPECT_RATIO_PATTERN = r"^(?:auto|\d+(?:\.\d+)?:\d+(?:\.\d+)?)$"
+ASPECT_RATIO_MAX_LENGTH = 32
 OUTPUT_FORMATS = ["png", "jpeg", "webp"]
 
 # Map --output-format to a file extension for the default output name. Mirrors
@@ -51,6 +53,14 @@ EXT_BY_FORMAT = {
     "webp": ".webp",
     "jpeg": ".jpg",
 }
+
+
+def validate_aspect_ratio(value: str) -> str:
+    """Validate the common edit/multi-edit Swagger aspect ratio."""
+    if (not isinstance(value, str) or len(value) > ASPECT_RATIO_MAX_LENGTH
+            or not re.fullmatch(ASPECT_RATIO_PATTERN, value, flags=re.ASCII)):
+        raise ValueError("aspect ratio must be auto or W:H (up to 32 characters)")
+    return value
 
 
 def register(subparsers) -> None:
@@ -81,8 +91,8 @@ def register(subparsers) -> None:
                    "model-specific.")
     p.add_argument("--model", default=None, metavar="ID",
                    help="Edit model id (default: server picks firered-image-edit).")
-    p.add_argument("--aspect-ratio", default=None, choices=ASPECT_RATIOS,
-                   help="Output aspect ratio ('auto' infers from the input).")
+    p.add_argument("--aspect-ratio", default=None, type=validate_aspect_ratio, metavar="W:H|auto",
+                   help="Output aspect ratio ('auto' infers from the input; decimals allowed).")
     p.add_argument("--resolution", default=None, metavar="TIER",
                    help="Output resolution tier, e.g. 1K/2K/4K (default 1K).")
     p.add_argument("--output-format", default=None,
@@ -158,6 +168,12 @@ def _validate(args) -> Optional[int]:
     if len(args.prompt) > MAX_PROMPT:
         print(f"image-edit: --prompt exceeds {MAX_PROMPT} chars", file=sys.stderr)
         return 2
+    if args.aspect_ratio is not None:
+        try:
+            validate_aspect_ratio(args.aspect_ratio)
+        except ValueError as e:
+            print(f"image-edit: {e}", file=sys.stderr)
+            return 2
     if args.input is not None:
         rc = check_image_file(args.input, label="image-edit")
         if rc is not None:

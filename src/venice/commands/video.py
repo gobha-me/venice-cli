@@ -48,7 +48,7 @@ MEDIA_LIMITS = {
     "audio": 15 * 1024 * 1024,  # audio inputs <= 15 MB
 }
 DEFAULT_MIME = {"image": "image/png", "video": "video/mp4", "audio": "audio/mpeg"}
-REF_IMAGE_MAX = 30
+REF_IMAGE_MAX = 50
 REF_VIDEO_MAX = 10
 REF_AUDIO_MAX = 10
 SCENE_MAX = 4

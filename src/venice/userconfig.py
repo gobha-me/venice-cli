@@ -331,6 +331,12 @@ def _positive(cast):
     return _check
 
 
+def _image_edit_aspect_ratio(value):
+    from .commands.image_edit import validate_aspect_ratio
+
+    return validate_aspect_ratio(value)
+
+
 def _one_of(module: str, attr: str, cast=str):
     """Coercer factory for a config key whose flag carries argparse ``choices=``.
 
@@ -578,9 +584,7 @@ _COMMAND_MAP = {
         # the two image commands read alike here and on the tool surfaces).
         "safe_mode": ("safe_mode", _as_bool),
         "model": ("model", str),
-        "aspect_ratio": (
-            "aspect_ratio", _one_of("venice.commands.image_edit", "ASPECT_RATIOS")
-        ),
+        "aspect_ratio": ("aspect_ratio", _image_edit_aspect_ratio),
         "resolution": ("resolution", str),  # free-form tier, no argparse choices
         "output_format": (
             "output_format", _one_of("venice.commands.image_edit", "OUTPUT_FORMATS")
