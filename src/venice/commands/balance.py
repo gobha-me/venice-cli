@@ -18,7 +18,7 @@ def register(subparsers) -> None:
             "(1 DIEM = $1 of purchasing power). Default: prints combined "
             "total '$X.XX USD' to stdout. --json for raw, --verbose for "
             "tier + breakdown + epoch. --min sets a floor: exits 1 if total "
-            "is below it (script-friendly)."
+            "is below it or unknown (script-friendly)."
         ),
     )
     p.add_argument(
@@ -37,7 +37,7 @@ def register(subparsers) -> None:
         type=_numeric.finite_float,
         default=None,
         metavar="USD",
-        help="Exit 1 if balance is below this USD threshold. Config-backable "
+        help="Exit 1 if balance is below this USD threshold or unknown. Config-backable "
              "via defaults.balance.min -- note that makes it an EXIT CODE a "
              "standing config can change; an explicit --min still wins.",
     )
@@ -117,16 +117,16 @@ def _run(args) -> int:
     else:
         print(format_usd(total))
 
-    if args.min is not None and total is not None:
-        try:
-            if float(total) < float(args.min):
-                print(
-                    f"balance: total {format_usd(total)} is below floor "
-                    f"{format_usd(args.min)}",
-                    file=sys.stderr,
-                )
-                return 1
-        except (TypeError, ValueError):
-            pass
+    if args.min is not None:
+        if total is None:
+            print("balance: total unknown; cannot verify floor", file=sys.stderr)
+            return 1
+        if total < args.min:
+            print(
+                f"balance: total {format_usd(total)} is below floor "
+                f"{format_usd(args.min)}",
+                file=sys.stderr,
+            )
+            return 1
 
     return 0
