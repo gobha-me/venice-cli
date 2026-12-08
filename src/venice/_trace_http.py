@@ -87,7 +87,9 @@ def _stream_payload(events):
         if not isinstance(event, dict):
             continue
         kind = event.get("type")
-        if isinstance(kind, str) and kind.endswith(".delta"):
+        if (isinstance(kind, str) and kind.startswith("response.")
+                and kind not in {"response.completed", "response.failed",
+                                 "response.incomplete", "response.cancelled"}):
             delta = event.get("delta")
             if kind == "response.output_text.delta" and isinstance(delta, str):
                 text.append(delta)

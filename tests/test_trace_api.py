@@ -131,10 +131,8 @@ class TestStdlibTrace(unittest.TestCase):
             VeniceClient("test-fake-key", base_url=self.api.base_url).request(
                 "POST", "/responses", json_body={"stream": True, "input": "hello"})
         raw = self.path.read_text()
-        for fragment in ("test-", "fake-key", "fixture-", "split-secret"):
-            # Request id contains fixture-; inspect only response fields.
-            if fragment != "fixture-":
-                self.assertNotIn(fragment, raw)
+        for fragment in ("test-", "fake-key", "split-secret"):
+            self.assertNotIn(fragment, raw)
         row = self.rows()[0]
         self.assertIn("answer", row["stream_text"])
         self.assertNotIn("fixture-", row["stream_text"])
