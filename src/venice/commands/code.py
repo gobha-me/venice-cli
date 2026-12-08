@@ -39,7 +39,7 @@ import sys
 import time
 from typing import List, Optional
 
-from .. import _deadline, _numeric, auth, config, userconfig
+from .. import _deadline, _numeric, _response_meta, auth, config, userconfig
 from ..client import build_client_from_auth
 from . import (
     _agent,
@@ -774,7 +774,8 @@ def _emit_plan_only(args, root, task, plan_text, *, usage=None,
         }
         if usage is not None:
             doc["usage"] = usage  # #81: a plan turn is a real call and a real wait
-        json.dump(doc, sys.stdout, indent=2, default=str, allow_nan=False)
+        json.dump(_response_meta.attach_usage(doc, usage),
+                  sys.stdout, indent=2, default=str, allow_nan=False)
         sys.stdout.write("\n")
     else:
         print(plan_text)  # the plan is the deliverable -> stdout
@@ -1352,7 +1353,8 @@ def _run_oneshot(args, oai, openai, model, tools, system, gen_kwargs, root, task
             envelope["planner"] = _code.merge_summary(dispatches)
         if unprocessed:  # #78: steers that arrived post-run (not fed to the model)
             envelope["unprocessed_steering"] = unprocessed
-        json.dump(envelope, sys.stdout, indent=2, default=str, allow_nan=False)
+        json.dump(_response_meta.attach_usage(envelope, usage),
+                  sys.stdout, indent=2, default=str, allow_nan=False)
         sys.stdout.write("\n")
 
     if stopped is not None:

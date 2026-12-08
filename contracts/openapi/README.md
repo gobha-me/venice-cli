@@ -96,3 +96,12 @@ Public Swagger 20261208.201617 changes the source hash/version only in
 our normalized inventory. Reviewed with `check-live` before refreshing;
 no implemented-operation drift and no checker changes. The refreshed
 inventory passes both offline and live checks.
+
+### Response headers (#328)
+
+The response metadata allowlist follows Venice's API response-header reference
+and Swagger deprecation headers: request and inference IDs, CF-RAY, service
+version, request/token limit/remaining/reset, DIEM/USD balances, deprecation
+flag/replacement/warning, and Responses API serving lane. Missing and malformed
+values are unknown (JSON null). Authorization, cookies and other arbitrary
+headers are never captured. Balances report server metadata, not a spend gate.

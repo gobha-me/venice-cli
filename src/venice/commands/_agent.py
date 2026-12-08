@@ -40,7 +40,7 @@ from typing import Callable, Dict, List, NamedTuple, Optional, Tuple
 
 # Aliased: a bare `config` would be shadowed by the `config=None` keyword argument
 # that `browser_tools` (and its callers) already take further down this module.
-from .. import _deadline, _numeric
+from .. import _deadline, _numeric, _response_meta
 from .. import config as _config
 from .. import userconfig
 from . import _exec
@@ -392,7 +392,7 @@ def _usage_dict(usage) -> Optional[dict]:
     return usage if isinstance(usage, dict) else None
 
 
-def _dump_raw_usage(usage) -> None:
+def _dump_raw_usage(usage, meta=None) -> None:
     """Echo one API response's raw `usage` block to stderr when opted in (#98).
 
     The ledger aggregates, and an aggregate cannot answer "was the field even there?"
@@ -414,6 +414,8 @@ def _dump_raw_usage(usage) -> None:
         return
     try:
         raw = usage.model_dump() if hasattr(usage, "model_dump") else usage
+        if meta is not None:
+            raw = {"usage": raw, "venice_meta": meta}
         line = json.dumps(raw, sort_keys=True, default=str, allow_nan=False)
     except Exception:  # noqa: BLE001 - a diagnostic must never break the turn
         try:
@@ -1171,7 +1173,8 @@ class CostLedger:
         # FIRST, ahead of everything below: `record(None)` dumping `usage-raw: null`
         # is exactly the diagnostic that was missing -- it separates "the response had
         # no usage block" from "it had one with no cache fields" (#98).
-        _dump_raw_usage(usage)
+        meta = _response_meta.take_sdk_meta()
+        _dump_raw_usage(usage, meta)
         usage = _usage_dict(usage)
         cost = 0.0
         unpriced_turn = False
@@ -1280,7 +1283,7 @@ class CostLedger:
             }
             if self.model_id:
                 call["model"] = self.model_id
-            self._append_call(call)
+            self._append_call(_response_meta.attach(call, meta))
         # #117: a SUBAGENT ledger also banks this call into its parent's off-loop bucket.
         # Placed at the one chokepoint every rail's usage already flows through, so the
         # two rails that call the API outside `run_loop` (`_review._retry_for_verdict`,

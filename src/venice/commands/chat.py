@@ -19,7 +19,7 @@ import time
 from pathlib import Path
 from typing import Optional
 
-from .. import _numeric, auth, userconfig
+from .. import _numeric, _response_meta, auth, userconfig
 from ..client import build_client_from_auth
 from . import (
     _agent,
@@ -757,7 +757,8 @@ def _run_agent(args, oai, openai, client, models, model, kwargs) -> Optional[int
                 # elapsed_seconds and turns fields would still describe an open run.
                 _finish(ledger, t0, quiet=True)
                 json.dump(
-                    _agent_json_envelope(final_response[0], ledger),
+                    _response_meta.attach_usage(_agent_json_envelope(final_response[0], ledger),
+                                                ledger.to_dict()),
                     sys.stdout,
                     indent=2,
                     default=str,
@@ -784,10 +785,11 @@ def _run_agent(args, oai, openai, client, models, model, kwargs) -> Optional[int
 
 def _run_once(oai, kwargs: dict, as_json: bool) -> int:
     resp = oai.chat.completions.create(**kwargs)
+    meta = _response_meta.take_sdk_meta()
+    _agent._dump_raw_usage(getattr(resp, "usage", None), meta)
     if as_json:
-        json.dump(
-            resp.model_dump(), sys.stdout, indent=2, default=str, allow_nan=False
-        )
+        doc = _response_meta.attach(resp.model_dump(), meta)
+        json.dump(doc, sys.stdout, indent=2, default=str, allow_nan=False)
         sys.stdout.write("\n")
         return 0
     content = ""
@@ -886,5 +888,6 @@ def _run_stream(oai, kwargs: dict) -> int:
     kwargs = dict(kwargs)
     kwargs["stream"] = True
     kwargs["stream_options"] = {"include_usage": True}
-    _consume_stream(oai.chat.completions.create(**kwargs))
+    _, usage = _consume_stream_full(oai.chat.completions.create(**kwargs))
+    _agent._dump_raw_usage(usage, _response_meta.take_sdk_meta())
     return 0
