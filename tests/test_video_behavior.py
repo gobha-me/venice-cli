@@ -274,6 +274,20 @@ class ParserBehavior(VideoFixture):
             self.parser.parse_args(["video-status"])
         self.assertEqual(raised.exception.code, 2)
 
+    def test_shared_flag_hints_name_real_config_fields_and_completion_route(self):
+        # The helper's section/endpoint arguments do not change destinations;
+        # they determine which actual configuration keys and route the user is
+        # directed to. Check those identifiers, not arbitrary help prose.
+        for command in ("video", "video-status"):
+            with self.subTest(command=command), contextlib.redirect_stdout(io.StringIO()) as out:
+                with self.assertRaises(SystemExit) as raised:
+                    self.parser.parse_args([command, "--help"])
+                self.assertEqual(raised.exception.code, 0)
+            help_text = out.getvalue()
+            for key in ("no_cleanup", "poll_interval", "max_wait"):
+                self.assertIn(f"defaults.video.{key}", help_text)
+            self.assertIn("/video/complete", help_text)
+
 
 class RequestBehavior(VideoFixture):
     def test_shared_fields_are_exact_and_do_not_enable_audio_implicitly(self):
