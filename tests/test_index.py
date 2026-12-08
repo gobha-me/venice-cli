@@ -321,9 +321,10 @@ class TestEmbeddingDimensions(_EngineBase):
         write(self.root, "b.py", "beta\n")
         write(self.root, "c.py", "gamma\n")
         create = fake.embeddings.create.side_effect
+        requests.clear()
 
         def fail_last(**kwargs):
-            if kwargs["input"] == ["gamma"]:
+            if requests:  # fail the second new batch, regardless of walk order
                 raise _connection_error()
             return create(**kwargs)
 
@@ -333,8 +334,10 @@ class TestEmbeddingDimensions(_EngineBase):
         self.assertEqual(cm.exception.exit_code, 8)
         doc = json.loads(_index.store_file(self.store()).read_text())
         self.assertEqual(doc["meta"]["requested_dimensions"], 2)
-        self.assertEqual(set(doc["files"]), {"a.py", "b.py"})
-        self.assertEqual(requests[-1]["dimensions"], 2)
+        self.assertEqual(len(requests), 1)
+        completed = {"beta": "b.py", "gamma": "c.py"}[requests[0]["input"][0]]
+        self.assertEqual(set(doc["files"]), {"a.py", completed})
+        self.assertEqual(requests[0]["dimensions"], 2)
 
     def test_search_rejects_mismatched_query_vector_for_legacy_store(self):
         write(self.root, "a.py", "alpha\n")
