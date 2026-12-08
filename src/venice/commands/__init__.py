@@ -18,6 +18,7 @@ from . import (
     memory,
     models,
     music,
+    responses,
     review,
     search,
     secret,
@@ -42,6 +43,7 @@ def register_all(subparsers) -> None:
     video.register(subparsers)
     video.register_status(subparsers)
     chat.register(subparsers)
+    responses.register(subparsers)
     tts.register(subparsers)
     transcribe.register(subparsers)
     image.register(subparsers)

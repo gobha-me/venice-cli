@@ -584,7 +584,7 @@ _CONFIG_SURFACES = {
 # the inventory test fails instead of silently choosing a policy.
 _NO_CONFIG_COMMANDS = frozenset({
     "cache-probe", "completion", "config", "login", "mcp-serve", "memory",
-    "models", "secret", "sessions",
+    "models", "responses", "secret", "sessions",
 })
 
 

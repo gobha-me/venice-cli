@@ -290,6 +290,26 @@ def encode_data_url(
 MAX_IMAGE_BYTES = 25 * 1024 * 1024  # API limit: each input image < 25 MB
 
 
+def load_user_image(path: Path) -> str:
+    """Read an explicitly operator-selected local image, not a model path."""
+    try:
+        original = path.expanduser().absolute()
+        actual = original.resolve(strict=True)
+        for candidate in (original, actual):
+            if (_index.is_secret_path(candidate.as_posix())
+                    or _index.is_protected_dir_path(candidate.as_posix())):
+                raise MediaPathError("image is in a protected location")
+        resolved, mime = MediaPathAuthority(actual.parent).resolve(
+            actual, kind="image", max_bytes=MAX_IMAGE_BYTES)
+        with resolved.open("rb") as handle:
+            blob = handle.read(MAX_IMAGE_BYTES + 1)
+        if not 0 < len(blob) <= MAX_IMAGE_BYTES or _sniff_media_mime(blob[:64], "image") != mime:
+            raise MediaPathError("image size or format changed during read")
+    except OSError:
+        raise MediaPathError("local image file could not be read") from None
+    return f"data:{mime};base64," + base64.b64encode(blob).decode("ascii")
+
+
 def encode_base64(path: Path) -> str:
     """Read a local file and return raw base64 (no `data:` prefix).
 

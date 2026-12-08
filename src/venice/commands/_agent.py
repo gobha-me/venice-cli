@@ -389,7 +389,16 @@ def _usage_dict(usage) -> Optional[dict]:
         return None
     if hasattr(usage, "model_dump"):
         usage = usage.model_dump()
-    return usage if isinstance(usage, dict) else None
+    if not isinstance(usage, dict):
+        return None
+    # Responses uses input/output token terminology; preserve the original
+    # block for raw diagnostics and normalize only the ledger's accounting view.
+    if "prompt_tokens" not in usage and "input_tokens" in usage:
+        usage = {**usage, "prompt_tokens": usage.get("input_tokens"),
+                 "completion_tokens": usage.get("output_tokens"),
+                 "prompt_tokens_details": usage.get("input_tokens_details"),
+                 "completion_tokens_details": usage.get("output_tokens_details")}
+    return usage
 
 
 def _dump_raw_usage(usage, meta=None) -> None:
@@ -1126,7 +1135,7 @@ class CostLedger:
             if not cache_write_reported:
                 row["cache_write_unreported"] = True
 
-    def record(self, usage, *, seconds=None, bucket=None) -> float:
+    def record(self, usage, *, seconds=None, bucket=None, venice_meta=None) -> float:
         """Add one turn's `usage` (dict or SDK obj); return this turn's cost.
 
         Keeps the cache buckets distinct: cache-read, cache-write, and uncached
@@ -1140,9 +1149,8 @@ class CostLedger:
         than as zero (#98) -- see :func:`_cache_tokens`. The arithmetic is unchanged
         by that: every shape that used to yield 0 still yields 0.
 
-        NOT READ: the `/responses` endpoint's second usage shape (`input_tokens` /
-        `input_tokens_details.cached_tokens`). The CLI never calls it today, but if it
-        ever does this ledger silently zeroes rather than erroring.
+        Responses input/output token fields are normalized before accounting;
+        the raw usage diagnostic retains the original shape.
 
         #99: appends one trace row on EVERY path, including the no-usage shapes -- see
         `_usage_dict`. `seconds` is the caller-stamped duration of the API call, keeping
@@ -1174,6 +1182,8 @@ class CostLedger:
         # is exactly the diagnostic that was missing -- it separates "the response had
         # no usage block" from "it had one with no cache fields" (#98).
         meta = _response_meta.take_sdk_meta()
+        if venice_meta is not None:
+            meta = venice_meta
         _dump_raw_usage(usage, meta)
         usage = _usage_dict(usage)
         cost = 0.0
