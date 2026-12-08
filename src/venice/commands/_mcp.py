@@ -205,6 +205,17 @@ def _job_retry_hint(queue_id: str, *, type: str, model: str) -> str:
     )
 
 
+def _interrupted_job(client, queue_id: str, *, type: str, model: str) -> dict:
+    """Preserve the paid job's public recovery hint when polling is stopped."""
+    result = _err(
+        f"{type}: session stopping during retrieval; the job may still finish server-side; "
+        f"{_job_retry_hint(queue_id, type=type, model=model)}",
+        client=client,
+    )
+    result["interrupted_job"] = True
+    return result
+
+
 # ---- tools -------------------------------------------------------------------
 
 def image_tool(
@@ -442,6 +453,8 @@ def _queue_media(
             client, model, queue_id,
             poll_interval=poll_interval, max_wait=max_wait,
         )
+    except _deadline.Stop:
+        return _interrupted_job(client, queue_id, type=label, model=model)
     except VeniceAPIError as e:
         return _err(
             f"{label} retrieve failed: {e}; "
@@ -1075,6 +1088,8 @@ def video_tool(
             max_wait=max_wait, download_url=download_url,
             download_dir=output_root,
         )
+    except _deadline.Stop:
+        return _interrupted_job(client, queue_id, type="video", model=model)
     except VeniceAPIError as e:
         return _err(
             f"video retrieve failed: {e}; "

@@ -1238,7 +1238,7 @@ class TestCodeUsageSurface(unittest.TestCase):
         self.addCleanup(
             lambda: __import__("shutil").rmtree(self._sess_dir, ignore_errors=True))
 
-    def _run(self, args, seq, steer=None):
+    def _run(self, args, seq, steer=None, urlopen=None):
         from venice.commands import code
         fake, calls = _fake_openai_seq(seq)
         stdin = mock.MagicMock()
@@ -1249,7 +1249,7 @@ class TestCodeUsageSurface(unittest.TestCase):
                 os.environ, {"VENICE_API_KEY": "fake",
                              "VENICE_SESSIONS_DIR": self._sess_dir}))
             st.enter_context(mock.patch("venice.client.urllib.request.urlopen",
-                                        _urlopen_ok()))
+                                        urlopen or _urlopen_ok()))
             st.enter_context(mock.patch("openai.OpenAI", return_value=fake))
             st.enter_context(mock.patch.object(sys, "stdin", stdin))
             st.enter_context(mock.patch.object(sys, "stdout", self._out))
@@ -1318,6 +1318,94 @@ class TestCodeUsageSurface(unittest.TestCase):
         self.assertEqual([c["tool_choice"] for c in calls], ["none", "none"])
         self.assertLessEqual(calls[1]["timeout"], 30)
         fake.with_options.assert_called_with(max_retries=0)
+
+    def test_stopped_asset_poll_preserves_paid_job_recovery(self):
+        import signal
+
+        from tests.test_client import FakeResp
+        from tests.test_mcp_tools import _video_catalog
+        from venice import _deadline, config
+
+        cases = [
+            ("sfx", "sigterm", "closing summary"),
+            ("music", "sigterm", "closing summary"),
+            ("video", "sigterm", "closing summary"),
+        ]
+        if hasattr(signal, "setitimer"):
+            cases.append(("sfx", "deadline", ""))
+        for kind, reason, summary in cases:
+            with self.subTest(kind=kind, reason=reason):
+                route = "video" if kind == "video" else "audio"
+                queue_id = f"q-{kind}-{reason}"
+                seen = []
+                alarms = []
+                original_alarm = _deadline._Deadline.on_alarm
+
+                def alarm(state, signum, frame):
+                    alarms.append(signum)
+                    return original_alarm(state, signum, frame)
+
+                def fake_urlopen(req, timeout=None):
+                    url = req.full_url
+                    if "type=video" in url:
+                        return FakeResp(200, _video_catalog())
+                    if "type=music" in url:
+                        return FakeResp(200, b'{"data":[{"id":"elevenlabs-music","model_spec":{}}]}')
+                    for endpoint in ("quote", "queue", "retrieve", "complete"):
+                        if url.endswith(f"/{route}/{endpoint}"):
+                            seen.append(endpoint)
+                            if endpoint == "quote":
+                                return FakeResp(200, b'{"quote":0.01}')
+                            if endpoint == "queue":
+                                return FakeResp(200, json.dumps({"queue_id": queue_id}).encode())
+                            if endpoint == "retrieve":
+                                if reason == "sigterm":
+                                    signal.raise_signal(signal.SIGTERM)
+                                    self.fail("SIGTERM did not interrupt polling")
+                                return FakeResp(200, b'{"status":"PROCESSING"}')
+                            self.fail("an interrupted job must not be completed")
+                    return _urlopen_ok()(req, timeout)
+
+                before = set(self._sessions())
+                seq = [
+                    FakeToolCompletion("plan"),
+                    FakeToolCompletion(tool_calls=[
+                        _FnCall("paid", f"venice_{kind}", '{"prompt":"test media"}'),
+                        _FnCall("next", "read_file", '{"path":"unused"}'),
+                    ]),
+                    FakeToolCompletion(summary),
+                ]
+                fake, calls = _fake_openai_seq(seq)
+                fake.with_options.return_value = fake
+                with mock.patch.object(_deadline._Deadline, "on_alarm", alarm), \
+                     mock.patch.object(config, "SFX_POLL_INTERVAL_SEC", 10), \
+                     mock.patch(__name__ + "._fake_openai_seq", return_value=(fake, calls)):
+                    rc, calls = self._run(
+                        _code_args(task="media", root=self.root, auto=True,
+                                   assets=True, json=True,
+                                   deadline=4 if reason == "deadline" else None),
+                        seq, urlopen=fake_urlopen)
+                self.assertEqual(rc, 0 if summary else 1)
+                self.assertEqual(seen, ["quote", "queue", "retrieve"])
+                if reason == "deadline":
+                    self.assertIn(signal.SIGALRM, alarms)
+                envelope = json.loads(self._out.getvalue())
+                self.assertEqual(envelope["stopped"], reason)
+                self.assertNotIn("acceptance", envelope)
+                tool_messages = [m for m in calls[-1]["messages"] if m["role"] == "tool"]
+                self.assertEqual([m["tool_call_id"] for m in tool_messages], ["paid", "next"])
+                result = json.loads(tool_messages[0]["content"])
+                self.assertEqual(result["status"], "error")
+                self.assertIn(f"queue_id={queue_id!r}", result["message"])
+                self.assertIn(f"type={kind!r}", result["message"])
+                self.assertIn("venice_job_result", result["message"])
+                self.assertIn("tool not executed", tool_messages[1]["content"])
+                for surface in (envelope["final"], self._err):
+                    self.assertIn(queue_id, surface)
+                    self.assertIn("venice_job_result", surface)
+                saved, = set(self._sessions()) - before
+                transcript = json.loads(Path(saved).read_text())["messages"]
+                self.assertIn(tool_messages[0], transcript)
 
     def test_sigterm_interrupts_paid_turn_and_returns_summary(self):
         import signal
