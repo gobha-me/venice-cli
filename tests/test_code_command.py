@@ -1284,6 +1284,115 @@ class TestCodeUsageSurface(unittest.TestCase):
         self.assertEqual(usage["turns"], 1)          # one run == one blocked window
         self.assertGreaterEqual(usage["elapsed_seconds"], 0)
 
+    def test_deadline_wrapup_preserves_usage_and_skips_acceptance(self):
+        from venice import _deadline
+        import time
+
+        clock = mock.Mock(wraps=time)
+        clock.monotonic.return_value = time.monotonic()
+        fake, calls = _fake_openai_seq([
+            FakeToolCompletion("plan", usage=self._usage(1)),
+            FakeToolCompletion("partial summary", usage=self._usage(2)),
+        ])
+        fake.with_options.return_value = fake
+        create = fake.chat.completions.create.side_effect
+
+        def complete(**kwargs):
+            response = create(**kwargs)
+            if len(calls) == 1:
+                clock.monotonic.return_value += 31
+            return response
+
+        fake.chat.completions.create.side_effect = complete
+        with mock.patch.object(_deadline, "time", clock), \
+             mock.patch(__name__ + "._fake_openai_seq", return_value=(fake, calls)):
+            rc, _ = self._run(_code_args(task="x", root=self.root, auto=True,
+                                         json=True, deadline=60), [])
+        self.assertEqual(rc, 0)
+        envelope = json.loads(self._out.getvalue())
+        self.assertEqual(envelope["stopped"], "deadline")
+        self.assertEqual(envelope["final"], "partial summary")
+        self.assertNotIn("acceptance", envelope)
+        self.assertEqual(envelope["usage"]["prompt_tokens"], 300)
+        self.assertEqual(envelope["usage"]["api_calls_total"], 2)
+        self.assertEqual([c["tool_choice"] for c in calls], ["none", "none"])
+        self.assertLessEqual(calls[1]["timeout"], 30)
+        fake.with_options.assert_called_with(max_retries=0)
+
+    def test_sigterm_interrupts_paid_turn_and_returns_summary(self):
+        import signal
+
+        previous = signal.getsignal(signal.SIGTERM)
+        fake, calls = _fake_openai_seq([
+            FakeToolCompletion("plan", usage=self._usage(1)),
+            FakeToolCompletion("closing summary", usage=self._usage(2)),
+        ])
+        fake.with_options.return_value = fake
+        create = fake.chat.completions.create.side_effect
+        interrupted = []
+
+        def complete(**kwargs):
+            if kwargs["tool_choice"] == "auto":
+                interrupted.append(True)
+                self.assertNotEqual(signal.getsignal(signal.SIGTERM), previous)
+                signal.raise_signal(signal.SIGTERM)
+                self.fail("SIGTERM did not interrupt the completion")
+            return create(**kwargs)
+
+        fake.chat.completions.create.side_effect = complete
+        with mock.patch(__name__ + "._fake_openai_seq", return_value=(fake, calls)):
+            rc, _ = self._run(_code_args(task="x", root=self.root, auto=True,
+                                         json=True), [])
+        self.assertEqual(rc, 0)
+        self.assertEqual(interrupted, [True])
+        self.assertEqual(signal.getsignal(signal.SIGTERM), previous)
+        envelope = json.loads(self._out.getvalue())
+        self.assertEqual(envelope["stopped"], "sigterm")
+        self.assertEqual(envelope["final"], "closing summary")
+        self.assertNotIn("acceptance", envelope)
+        self.assertEqual(envelope["usage"]["api_calls_total"], 2)
+        self.assertEqual([c["tool_choice"] for c in calls], ["none", "none"])
+        self.assertLessEqual(calls[1]["timeout"], 15)
+
+    def test_sigterm_does_not_retry_an_interrupted_cap_forced_final(self):
+        import signal
+
+        for cap in ("spend", "tokens"):
+            with self.subTest(cap=cap):
+                ledger = _agent.CostLedger(**(
+                    {"max_spend": 0.0001} if cap == "spend"
+                    else {"max_tokens": 50}))
+                ledger.bind_pricing({"input": {"usd": 3.0}, "output": {"usd": 15.0}})
+                fake, calls = _fake_openai_seq([
+                    FakeToolCompletion("plan", usage=self._usage(1)),
+                    FakeToolCompletion("unexpected extra paid summary"),
+                ])
+                fake.with_options.return_value = fake
+                create = fake.chat.completions.create.side_effect
+                attempts = []
+                previous = signal.getsignal(signal.SIGTERM)
+
+                def complete(**kwargs):
+                    attempts.append(kwargs["tool_choice"])
+                    if len(attempts) == 2:
+                        self.assertNotEqual(signal.getsignal(signal.SIGTERM), previous)
+                        signal.raise_signal(signal.SIGTERM)
+                        self.fail("SIGTERM did not interrupt the forced final")
+                    return create(**kwargs)
+
+                fake.chat.completions.create.side_effect = complete
+                with mock.patch.object(_agent, "usage_ledger", return_value=ledger), \
+                     mock.patch(__name__ + "._fake_openai_seq", return_value=(fake, calls)):
+                    rc, _ = self._run(_code_args(task="x", root=self.root, auto=True,
+                                                 json=True), [])
+                self.assertEqual(rc, 1)
+                self.assertEqual(attempts, ["none", "none"])
+                envelope = json.loads(self._out.getvalue())
+                self.assertEqual(envelope["stopped"], "sigterm")
+                self.assertIn("Session stopped", envelope["final"])
+                self.assertNotIn("acceptance", envelope)
+                self.assertEqual(envelope["usage"]["api_calls_total"], 1)
+
     def test_plan_and_acceptance_turns_are_counted(self):
         # They run outside `run_loop` and carry the whole transcript as prompt, so a
         # total that skipped them would understate the run badly. 100 + 200 + 400.
