@@ -604,6 +604,8 @@ def prepare_request(client, args, *, path_authority=None) -> Optional[float]:
     )
     models = _models.catalog(client, "image")
     entry = _model_entry(models, args.model)
+    if getattr(args, "transparent_background", None) is True:
+        _models.require_transparency(models, args.model)
     quality = getattr(args, "quality", None)
     if (args.style_references or quality is not None) and entry is None:
         if models is None:

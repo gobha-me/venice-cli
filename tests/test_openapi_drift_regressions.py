@@ -360,11 +360,13 @@ def _catalog(model_type):
     if model_type == "image":
         data = [{"id": "venice-sd35", "model_spec": {
             "traits": ["default"], "pricing": {"image": {"usd": 0.01}},
+            "constraints": {"supportsTransparentBackground": True},
         }}]
     elif model_type == "inpaint":
         data = [{"id": "firered-image-edit", "model_spec": {
             "traits": ["default"],
             "constraints": {"combineImages": True, "maxInputImages": 3,
+                            "supportsTransparentBackground": True,
                             "qualities": ["low", "medium", "high"]},
         }}]
     elif model_type == "video":
@@ -768,6 +770,14 @@ class TestAgentToolSurface(_Hermetic):
             only={"venice_image", "venice_image_edit", "venice_video"},
             media_path_authority=self.authority(),
         )}
+
+    def test_agent_can_discover_transparent_models_through_advertised_filter(self):
+        tool = _agent.builtin_tools(self.client(), only={"venice_models"})[0]
+        prop = tool.parameters["properties"]["supports_transparent_background"]
+        self.assertEqual(prop["type"], "boolean")
+        self.assertIn("supportsTransparentBackground", prop["description"])
+        result = tool.invoke({"type": "inpaint", "supports_transparent_background": True})
+        self.assertEqual(result["models"], ["firered-image-edit"])
 
     def test_schemas_advertise_the_new_fields_with_impl_matching_types(self):
         tools = self._tools()

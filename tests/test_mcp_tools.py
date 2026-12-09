@@ -88,6 +88,19 @@ def _native_image_catalog(*, price=0.01, max_refs=2):
     }).encode()
 
 
+def _transparency_catalog(model):
+    rows = []
+    for name, flag in ((model, False), ("capable", True), ("unknown", None),
+                       ("malformed", "true")):
+        constraints = {"combineImages": True, "maxInputImages": 3}
+        if flag is not None:
+            constraints["supportsTransparentBackground"] = flag
+        rows.append({"id": name, "model_spec": {
+            "constraints": constraints, "pricing": {"image": {"usd": 0.01}},
+        }})
+    return json.dumps({"data": rows}).encode()
+
+
 class _ToolTest(unittest.TestCase):
     """Base with a persistent temp output dir (survives until tearDown) and a
     stdout-empty guard usable around any tool call."""
@@ -139,6 +152,20 @@ class TestImageTool(_ToolTest):
         self.assertEqual(res["cost_estimate_usd"], 0.01)
         self.assertTrue(os.path.isfile(res["paths"][0]))
         self.assertEqual(Path(res["paths"][0]).read_bytes(), png)
+
+    def test_transparency_preflight_rejects_unsupported_or_unverified_model(self):
+        for model in ("venice-sd35", "unknown", "malformed", "absent"):
+            with self.subTest(model=model):
+                def fake(req, timeout=None):
+                    if req.data is not None:
+                        self.fail("paid generate must not be called")
+                    return FakeResp(200, _transparency_catalog("venice-sd35"))
+                with mock.patch("venice.client.urllib.request.urlopen", fake):
+                    res = _mcp.image_tool(_client(), "x", model=model,
+                                          transparent_background=True, confirm=True)
+                self.assertEqual(res["status"], "error")
+                self.assertIn("supportsTransparentBackground", res["message"])
+                self.assertIn("capable", res["message"])
 
     def test_multiple_variants_write_multiple_files(self):
         imgs = [base64.b64encode(b"A").decode(), base64.b64encode(b"BB").decode()]
@@ -1237,6 +1264,26 @@ class TestImageEditTool(_ToolTest):
         ip.write_bytes(b"\x89PNG\r\n\x1a\n" + b"x" * 16)
         return ip
 
+    def test_transparency_preflight_rejects_single_and_multi_edit(self):
+        ip = self._png()
+        layer = Path(self.td) / "mask.png"
+        layer.write_bytes(ip.read_bytes())
+        for layers in (None, [str(layer)]):
+            with self.subTest(layers=layers):
+                def fake(req, timeout=None):
+                    if req.data is not None:
+                        self.fail("paid edit must not be called")
+                    return FakeResp(200, _transparency_catalog("firered-image-edit"))
+                with mock.patch("venice.client.urllib.request.urlopen", fake):
+                    res = _mcp.image_edit_tool(
+                        _client(), "x", input_path=str(ip), layer_paths=layers,
+                        model="firered-image-edit", transparent_background=True,
+                        confirm=True, path_authority=self.media_authority(),
+                    )
+                self.assertEqual(res["status"], "error")
+                self.assertIn("supportsTransparentBackground", res["message"])
+                self.assertIn("capable", res["message"])
+
     def test_needs_confirm(self):
         ip = self._png()
 
@@ -1496,6 +1543,27 @@ class TestModelsTool(_ToolTest):
         self.assertEqual(out["type"], "image")
         self.assertEqual(out["models"], ["m-a", "m-b"])
         self.assertEqual(out["count"], 2)
+
+    def test_transparency_filter_lists_only_explicit_support(self):
+        for kind in ("image", "inpaint"):
+            with self.subTest(kind=kind), mock.patch(
+                "venice.client.urllib.request.urlopen",
+                _seq(FakeResp(200, _transparency_catalog("unsupported"))),
+            ):
+                res = _mcp.models_tool(_client(), type=kind,
+                                       supports_transparent_background=True)
+            self.assertEqual(res["models"], ["capable"])
+            self.assertEqual(res["count"], 1)
+        with mock.patch("venice.client.urllib.request.urlopen",
+                        _seq(FakeResp(200, _transparency_catalog("unsupported")))):
+            res = _mcp.models_tool(_client(), type="image",
+                                   supports_transparent_background=False)
+        self.assertEqual(res["models"], ["unsupported"])
+        with mock.patch("venice.client.urllib.request.urlopen") as http:
+            res = _mcp.models_tool(_client(), type="text",
+                                   supports_transparent_background=True)
+        self.assertEqual(res["status"], "error")
+        http.assert_not_called()
 
     def test_all_returns_map_keyed_by_type(self):
         from venice.commands.models import MODEL_TYPES
