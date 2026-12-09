@@ -1424,8 +1424,15 @@ def image_edit_tool(
     if layers:
         try:
             model = _image_edit.resolve_multi_edit_model(
-                client, model, 1 + len(layers), quality
+                client, model, 1 + len(layers), quality,
+                transparent_background=transparent_background,
             )
+        except ValueError as e:
+            return _err(f"image-edit: {e}", client=client)
+    elif transparent_background is True:
+        try:
+            model = model or _image_edit.DEFAULT_EDIT_MODEL
+            _models.require_transparency(_models.catalog(client, "inpaint"), model)
         except ValueError as e:
             return _err(f"image-edit: {e}", client=client)
     ns = SimpleNamespace(
@@ -1666,7 +1673,8 @@ def browser_capture_tool(
     return out
 
 
-def models_tool(client, *, type: str) -> dict:
+def models_tool(client, *, type: str,
+                supports_transparent_background: Optional[bool] = None) -> dict:
     """List available Venice model ids for a catalog `type` (or "all").
 
     Wraps the free `/models?type=...` GET (`_models.catalog`) so an agent can
@@ -1681,6 +1689,9 @@ def models_tool(client, *, type: str) -> dict:
             + ", ".join(("all", *valid)),
             client=client,
         )
+    if supports_transparent_background is not None and type not in ("image", "inpaint"):
+        return _err("models: transparency filter requires type 'image' or 'inpaint'",
+                    client=client)
     if type == "all":
         try:
             catalog = _models_cmd._fetch_all(client)
@@ -1698,7 +1709,9 @@ def models_tool(client, *, type: str) -> dict:
     if cat is None:
         return _err(f"models: /models catalog unavailable for type {type!r}", client=client)
     models = [m["id"] for m in cat
-              if isinstance(m, dict) and m.get("id")]
+              if isinstance(m, dict) and m.get("id")
+              and (supports_transparent_background is None
+                   or _models.transparency_support(m) is supports_transparent_background)]
     return {"status": "ok", "type": type,
             "count": len(models), "models": models}
 

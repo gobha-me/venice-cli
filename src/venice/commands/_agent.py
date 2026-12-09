@@ -2271,7 +2271,8 @@ _IMAGE_SCHEMA = _obj(
         "resolution": _p("string"),
         "embed_exif_metadata": _p("boolean"),
         "transparent_background": _p(
-            "boolean", "Request a transparent background from supported models."
+            "boolean", "When true, requires supportsTransparentBackground: true in model constraints. "
+                       "Discover supported models with venice_models."
         ),
         "lora_strength": {
             "type": "integer",
@@ -2491,6 +2492,10 @@ _MODELS_SCHEMA = _obj(
             "inpaint, decision), "
             "or 'all' for a {type: [ids]} map.",
         },
+        "supports_transparent_background": _p(
+            "boolean", "For image or inpaint: filter by explicit "
+                       "supportsTransparentBackground constraint (true or false)."
+        ),
     },
     required=["type"],
 )
@@ -2562,7 +2567,8 @@ _IMAGE_EDIT_SCHEMA = _obj(
         "disable_prompt_optimization_thinking": _p("boolean"),
         "enhance_prompt": _p("boolean", "Rewrite the edit prompt before generation."),
         "transparent_background": _p(
-            "boolean", "Request a transparent background from supported models."
+            "boolean", "When true, requires supportsTransparentBackground: true in model constraints. "
+                       "Discover supported models with venice_models."
         ),
         "safe_mode": _p("boolean", "Blur adult/NSFW content. Defaults to on; set false to disable."),
     },

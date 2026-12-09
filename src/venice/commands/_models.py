@@ -45,6 +45,28 @@ def catalog(client, model_type: str) -> Optional[List[dict]]:
     return list(data) if isinstance(data, list) else None
 
 
+def transparency_support(entry) -> Optional[bool]:
+    """Only explicit catalog booleans are evidence of transparency support."""
+    spec = entry.get("model_spec") if isinstance(entry, dict) else None
+    constraints = spec.get("constraints") if isinstance(spec, dict) else None
+    flag = (constraints.get("supportsTransparentBackground")
+            if isinstance(constraints, dict) else None)
+    return flag if isinstance(flag, bool) else None
+
+
+def require_transparency(models, model: str) -> None:
+    """Refuse an unverified transparency request before a paid operation."""
+    if models is None:
+        raise ValueError("could not fetch the catalog to check supportsTransparentBackground")
+    capable = [m["id"] for m in models
+               if transparency_support(m) is True and isinstance(m.get("id"), str)]
+    if model not in capable:
+        raise ValueError(
+            f"model {model!r} does not advertise supportsTransparentBackground: true; "
+            "capable models: " + (", ".join(capable) or "(none advertised)")
+        )
+
+
 def default_model(models: List[dict]) -> Optional[str]:
     """The id of the first model advertising the 'default' trait, if any."""
     for m in models:

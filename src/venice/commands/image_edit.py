@@ -231,7 +231,8 @@ def _build_body(args, base_image: str, layers_b64: List[str]) -> tuple:
 
 
 def resolve_multi_edit_model(
-    client, requested: Optional[str], image_count: int, quality: Optional[str] = None
+    client, requested: Optional[str], image_count: int, quality: Optional[str] = None,
+    *, transparent_background: Optional[bool] = None,
 ) -> str:
     """Resolve and validate an inpaint model before a paid multi-edit request."""
     models = _models.catalog(client, "inpaint")
@@ -249,6 +250,8 @@ def resolve_multi_edit_model(
     entry = next(
         (m for m in models if isinstance(m, dict) and m.get("id") == model), None
     )
+    if transparent_background is True:
+        _models.require_transparency(models, model)
     if entry is None:
         raise ValueError(
             f"unknown inpaint model {model!r}; available: " + ", ".join(ids)
@@ -300,8 +303,17 @@ def _run(args) -> int:
     if args.layer:
         try:
             args.model = resolve_multi_edit_model(
-                client, args.model, 1 + len(args.layer), getattr(args, "quality", None)
+                client, args.model, 1 + len(args.layer), getattr(args, "quality", None),
+                transparent_background=getattr(args, "transparent_background", None),
             )
+        except ValueError as e:
+            print(f"image-edit: {e}", file=sys.stderr)
+            return 2
+
+    elif getattr(args, "transparent_background", None) is True:
+        try:
+            args.model = args.model or DEFAULT_EDIT_MODEL
+            _models.require_transparency(_models.catalog(client, "inpaint"), args.model)
         except ValueError as e:
             print(f"image-edit: {e}", file=sys.stderr)
             return 2

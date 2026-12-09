@@ -1554,6 +1554,16 @@ class TestModelsTool(_ToolTest):
                                        supports_transparent_background=True)
             self.assertEqual(res["models"], ["capable"])
             self.assertEqual(res["count"], 1)
+        with mock.patch("venice.client.urllib.request.urlopen",
+                        _seq(FakeResp(200, _transparency_catalog("unsupported")))):
+            res = _mcp.models_tool(_client(), type="image",
+                                   supports_transparent_background=False)
+        self.assertEqual(res["models"], ["unsupported"])
+        with mock.patch("venice.client.urllib.request.urlopen") as http:
+            res = _mcp.models_tool(_client(), type="text",
+                                   supports_transparent_background=True)
+        self.assertEqual(res["status"], "error")
+        http.assert_not_called()
 
     def test_all_returns_map_keyed_by_type(self):
         from venice.commands.models import MODEL_TYPES
