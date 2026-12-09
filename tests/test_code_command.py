@@ -607,6 +607,22 @@ class TestCodeCommand(unittest.TestCase):
         paid, _ = self._mock_media_session()
         self.assertEqual(paid, ["image", "image", "dynamic"])
 
+    def test_media_ceiling_blocks_over_remaining_and_unknown_even_under_auto(self):
+        paid, calls = self._mock_media_session(media_max_spend=0.90)
+        self.assertEqual(paid, ["image"])
+        results = [json.loads(m["content"]) for m in calls[-2]["messages"]
+                   if m["role"] == "tool"]
+        self.assertEqual(results[0]["status"], "ok")
+        self.assertEqual(results[1]["status"], "error")
+        self.assertIn("cumulative", results[1]["message"])
+        self.assertEqual(results[2]["status"], "error")
+        self.assertIn("unknown", results[2]["message"])
+
+    def test_media_ceiling_explicit_unknown_price_opt_in(self):
+        paid, _ = self._mock_media_session(media_max_spend=0.90,
+                                           allow_unknown_media_price=True)
+        self.assertEqual(paid, ["image", "dynamic"])
+
     def test_video_asset_dispatches_with_confirm_under_auto(self):
         seq = [
             FakeToolCompletion("plan"),
