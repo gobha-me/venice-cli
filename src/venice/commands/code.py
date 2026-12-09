@@ -1264,6 +1264,14 @@ def _run_oneshot(args, oai, openai, model, tools, system, gen_kwargs, root, task
                 _session.save(active)
             except OSError:
                 pass
+        if args.json and ledger.malformed_tool_calls:
+            usage = ledger.to_dict()
+            json.dump(_response_meta.attach_usage({
+                "root": root, "task": task, "plan": plan_text, "mode": mode,
+                "final": None, "resolved_models": dict(resolved_models or {}),
+                "error": _agent.MALFORMED_TOOL_CALL_ERROR, "usage": usage,
+            }, usage), sys.stdout, indent=2, default=str, allow_nan=False)
+            sys.stdout.write("\n")
         return loop_rc
 
     # --- Acceptance check ---
