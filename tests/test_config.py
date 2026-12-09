@@ -560,10 +560,10 @@ _CONFIG_SURFACES = {
         "code",
         ["code", "task"],
         {
-            "allow_root", "browser", "browser_allow", "browser_deny",
+            "allow_root", "allow_unknown_media_price", "browser", "browser_allow", "browser_deny",
             "browser_private_host", "browser_private_range", "cont",
             "deny_root", "ephemeral", "interactive", "json", "manual",
-            "max_tokens", "memory", "no_plan", "no_verify", "plan_only",
+            "max_tokens", "media_max_spend", "memory", "no_plan", "no_verify", "plan_only",
             "resume", "shell_allow", "shell_deny", "temperature",
         },
     ),
@@ -627,6 +627,8 @@ _CLI_ONLY_REASONS = {
     "video": "request media input",
     # One-run execution, authority, and capability choices.
     "allow_root": "runtime path authority",
+    "allow_unknown_media_price": "explicit one-run spend authority exception",
+    "media_max_spend": "one-run estimated media spend authority",
     "background": "one-run execution mode",
     "browser": "runtime capability enablement",
     "browser_allow": "runtime network authority",

@@ -328,6 +328,18 @@ def register(subparsers) -> None:
         "can't spawn further subagents or widen roots (#52).",
     )
     grp.add_argument(
+        "--media-max-spend", type=_numeric.non_negative_float, default=None,
+        metavar="USD",
+        help="Cumulative estimated media USD ceiling for this code invocation, "
+        "including delegated asset calls; respected even under --auto. "
+        "Unknown prices are refused unless --allow-unknown-media-price is set.",
+    )
+    grp.add_argument(
+        "--allow-unknown-media-price", action="store_true",
+        help="With --media-max-spend, permit unquoted media calls outside the "
+        "estimated ceiling; actual spend may exceed the ceiling.",
+    )
+    grp.add_argument(
         "--spawn-max-spend", type=_numeric.finite_float, default=None,
         dest="spawn_max_spend",
         metavar="USD",
@@ -919,6 +931,16 @@ def _run_session(args, session) -> int:
         browser_private_ranges=browser_private_ranges,
         memory=bool(getattr(args, "memory", None)),  # #49
     )
+    media_cap = getattr(args, "media_max_spend", None)
+    if media_cap is not None:
+        try:
+            tools = _code.limit_media_tools(
+                tools, media_cap,
+                allow_unknown=bool(getattr(args, "allow_unknown_media_price", False)),
+            )
+        except ValueError as e:
+            print(f"code: invalid media ceiling: {e}", file=sys.stderr)
+            return 2
     # gen_kwargs is built BEFORE the scout tool (its nested loop needs these per-turn
     # kwargs) and BEFORE build_system (so the coding prompt's tool list can advertise
     # venice_scout). `_gen_kwargs` reads only args.temperature/max_tokens -- no

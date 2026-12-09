@@ -17,8 +17,11 @@ warnings, progress ticks -- are fine; stderr is not the transport.)
 """
 from __future__ import annotations
 
+import contextvars
 import os
 import sys
+import threading
+from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 from typing import List, Optional
@@ -76,6 +79,40 @@ def resolve_max_spend(max_spend: Optional[float]) -> float:
     return DEFAULT_MCP_MAX_SPEND
 
 
+class MediaSpendCeiling:
+    """Process-local, thread-safe reservation ledger for estimated media USD.
+
+    Reserve immediately before a paid call is authorized; never refund an
+    attempted call, since a failed response need not mean no charge occurred.
+    """
+    def __init__(self, cap: float, *, allow_unknown: bool = False):
+        self.cap = Decimal(str(_numeric.non_negative_float(cap)))
+        self.allow_unknown = allow_unknown
+        self.spent = Decimal(0)
+        self.lock = threading.Lock()
+
+    def reserve(self, cost: Optional[float], label: str) -> Optional[dict]:
+        with self.lock:
+            if cost is None:
+                if self.allow_unknown:
+                    return None
+                return _err(f"{label}: unknown price; cumulative media ceiling requires a quote")
+            amount = Decimal(str(cost))
+            if self.spent + amount > self.cap:
+                return _err(
+                    f"{label}: estimated cost ${amount:.4f} exceeds remaining "
+                    f"cumulative media ceiling of ${self.cap - self.spent:.4f} "
+                    f"(reserved ${self.spent:.4f} of ${self.cap:.4f})"
+                )
+            self.spent += amount
+        return None
+
+
+# Set only around a code-session media tool invocation; no global MCP policy
+# changes, and each parallel invocation reserves against the same locked ledger.
+_media_ceiling = contextvars.ContextVar("media_ceiling", default=None)
+
+
 def check_spend(
     cost: Optional[float], *, confirm: bool, max_spend: Optional[float], label: str,
     hard_max_spend: Optional[float] = None,
@@ -106,9 +143,7 @@ def check_spend(
                 f"{label}: estimated cost ${cost:.4f} exceeds the operator's "
                 f"hard per-call ceiling of ${hard_cap:.4f}"
             )
-    if confirm:
-        return None
-    if require_confirmation or cost is None or _shared.over_budget(cost, cap):
+    if not confirm and (require_confirmation or cost is None or _shared.over_budget(cost, cap)):
         shown = f"${cost:.4f}" if cost is not None else "unknown"
         if require_confirmation:
             message = (
@@ -128,7 +163,8 @@ def check_spend(
             "max_spend_usd": cap,
             "message": message,
         }
-    return None
+    ceiling = _media_ceiling.get()
+    return ceiling.reserve(cost, label) if ceiling is not None else None
 
 
 # ---- output + result helpers -------------------------------------------------
