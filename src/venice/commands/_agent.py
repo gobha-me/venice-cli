@@ -540,6 +540,7 @@ class CostLedger:
         # that no tool owns. Under `--parallel` overlapping windows make the sum exceed
         # wall outright; `_tool_lines` labels that rather than hiding it.
         self.tools: Dict[str, dict] = {}
+        self.malformed_tool_calls = 0  # rejected text-form call turns, not executions
         # Serializes `record_tool`'s read-modify-write: under `--parallel` two
         # `venice_spawn` windows close on DIFFERENT pool workers and land on the SAME
         # key, and `row["calls"] += 1` is a load/add/store rather than one bytecode --
@@ -675,6 +676,7 @@ class CostLedger:
             # number the run footers print, so a pipeline can alert on tool time without
             # re-summing the map below. Deliberately NOT read back by `restore()`.
             "tool_seconds": self.tool_seconds(),
+            "malformed_tool_calls": self.malformed_tool_calls,
             # #82: name -> {"seconds", "calls"}. Self-describing rather than a positional
             # pair, because this rides the `--json` envelope and the session file that
             # operators jq (`.usage.tools.shell.seconds`). Rows are COPIED so a caller
@@ -745,6 +747,7 @@ class CostLedger:
         # degrade to 0 -- no SESSION_VERSION bump, no `_session.py` change.
         self.elapsed_seconds += _as_float(d.get("elapsed_seconds"))
         self.turns += _as_int(d.get("turns"))
+        self.malformed_tool_calls += _as_int(d.get("malformed_tool_calls"))
         if d.get("unpriced"):
             self.unpriced = True
         # #98: sticky-OR like `unpriced`, and falsy-by-default so a pre-#98 envelope
@@ -3802,6 +3805,33 @@ def _dispatch_parallel(
     return calls_made + min(slots, n)
 
 
+MALFORMED_TOOL_CALL_ERROR = (
+    "Model returned text-form tool-call markup instead of structured tool_calls; "
+    "the call was not executed. Use the structured tool-calling interface."
+)
+
+
+def _reject_text_tool_call(resp, messages, ledger) -> bool:
+    """Never parse or dispatch text as a tool call; flag a malformed final turn."""
+    msg = resp.choices[0].message if getattr(resp, "choices", None) else None
+    content = getattr(msg, "content", None)
+    if getattr(msg, "tool_calls", None) or not isinstance(content, str):
+        return False
+    # Match opening protocol markers, not ordinary prose referring to markup.
+    if not content.lstrip().startswith((
+        "<\uff5cDSML\uff5c calls>", "<\uff5cDSML\uff5c invoke ",
+        "<tool_call>", "<tool_calls>",
+    )):
+        return False
+    if ledger is not None:
+        ledger.malformed_tool_calls += 1
+    print(MALFORMED_TOOL_CALL_ERROR, file=sys.stderr)
+    # A resumed/interactive model sees why this turn did not produce results.
+    # Do not buy another turn, particularly after a tool or spend cap.
+    messages.append({"role": "user", "content": MALFORMED_TOOL_CALL_ERROR})
+    return True
+
+
 def _emit_final(resp, json_out: bool) -> int:
     if json_out:
         json.dump(
@@ -4005,10 +4035,13 @@ def run_loop(
         if budget is not None and budget.hard_blocked:
             return 2
         print(reason, file=sys.stderr)
-        return emit_final(_final_turn(
+        resp = _final_turn(
             oai, model, messages, base_kwargs, oai_tools,
             budget=budget, ledger=ledger, show=show,
-        ))
+        )
+        if _reject_text_tool_call(resp, messages, ledger):
+            return 2
+        return emit_final(resp)
 
     while True:
         _deadline.check()
@@ -4090,6 +4123,8 @@ def run_loop(
         if cache_event is not None and cache_event.action == "warn":
             print(cache_event.message, file=sys.stderr)
         if not tool_calls:
+            if _reject_text_tool_call(resp, messages, ledger):
+                return 2
             if cache_event is not None and cache_event.action == "stop":
                 # The model already supplied a final response. Buying another
                 # completion would contradict the circuit breaker's purpose.

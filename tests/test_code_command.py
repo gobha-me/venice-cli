@@ -713,6 +713,22 @@ class TestCodeCommand(unittest.TestCase):
         self.assertIn("does not support function calling", err.getvalue())
 
     # --- JSON envelope ---
+    def test_malformed_tool_markup_json_reports_usage_without_acceptance(self):
+        out, err = io.StringIO(), io.StringIO()
+        rc, calls = self._run(
+            _code_args(task="x", root=self.root, auto=True, json=True),
+            [FakeToolCompletion("plan text"),
+             FakeToolCompletion("<\uff5cDSML\uff5c calls>", tool_calls=[]),
+             FakeToolCompletion("ACCEPTANCE: PASS")],
+            stdout=out, stderr=err,
+        )
+        self.assertEqual(rc, 2)
+        self.assertEqual(len(calls), 2)
+        env = json.loads(out.getvalue())
+        self.assertEqual(env["usage"]["malformed_tool_calls"], 1)
+        self.assertIn("error", env)
+        self.assertNotIn("acceptance", env)
+
     def test_json_envelope(self):
         out = io.StringIO()
         seq = [
