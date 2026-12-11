@@ -31,6 +31,7 @@ import io
 import itertools
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -3451,6 +3452,43 @@ def _assistant_dict(msg) -> dict:
     return d
 
 
+_TEXT_TOOL_CALL = re.compile(
+    r"<(?:[|｜]DSML[|｜])?(?:tool_calls?|tool_use|function_calls?|invoke)(?=[\s>])"
+    r"|<function\s*="
+    r"|<\|(?:tool_calls?_section_begin|tool_call_begin|python_tag)\|>"
+    r"|<｜tool▁calls?▁begin｜>|\[TOOL_CALLS?\]",
+    re.IGNORECASE,
+)
+_TEXT_ONLY_REFUSAL = "Tool call refused. This turn only accepts text."
+
+
+def _append_text_only_reply(messages: List[dict], msg) -> Optional[dict]:
+    """Record a reply without dispatching structured or text-form tool calls."""
+    assistant = _assistant_dict(msg)
+    messages.append(assistant)
+    calls = assistant.get("tool_calls", [])
+    content = assistant["content"]
+    if not (
+        calls or _message_field(msg, "function_call")
+        or (isinstance(content, str) and _TEXT_TOOL_CALL.search(content))
+    ):
+        return assistant
+
+    if calls:
+        result = json.dumps({"status": "error", "message": _TEXT_ONLY_REFUSAL})
+        for call in calls:
+            messages.append({
+                "role": "tool",
+                "tool_call_id": call["id"],
+                "name": call["function"]["name"],
+                "content": result,
+            })
+    else:
+        messages.append({"role": "user", "content": _TEXT_ONLY_REFUSAL})
+    print(f"code: {_TEXT_ONLY_REFUSAL}", file=sys.stderr)
+    return None
+
+
 # --------------------------------------------------------------------------- #
 # Live progress (#54): a spinner while the model thinks + a line per tool call.
 # All output is stderr and TTY-gated, so piped/`--json`/test runs stay silent.
@@ -3844,23 +3882,30 @@ def _emit_final(resp, json_out: bool) -> int:
     return 0
 
 
-def _final_turn(oai, model, messages, base_kwargs, oai_tools, *, budget, ledger, show):
+def _final_turn(oai, model, messages, base_kwargs, oai_tools, *, budget, ledger, show,
+                local_tool_refusal=False):
     with _Spinner("finishing", enabled=show):
         resp, _ = _spend.completion(
             oai, ledger=ledger, model=model, messages=messages, tools=oai_tools,
-            tool_choice="none", **base_kwargs,
+            tool_choice="auto" if local_tool_refusal else "none", **base_kwargs,
         )
     if budget is not None:
         budget.observe(getattr(resp, "usage", None), messages)
     msg = resp.choices[0].message if getattr(resp, "choices", None) else None
-    messages.append(_assistant_dict(msg))
+    if local_tool_refusal:
+        if _append_text_only_reply(messages, msg) is None:
+            return None
+    else:
+        messages.append(_assistant_dict(msg))
     return resp
 
 
-def finish_stopped(oai, openai, model, messages, base_kwargs, tools, *, budget, ledger):
+def finish_stopped(oai, openai, model, messages, base_kwargs, tools, *, budget, ledger,
+                   local_tool_refusal=False):
     """Try one no-tools wrap-up, then fall back to a local summary."""
     reason = _deadline.reason()
     mark = len(messages)
+    preserve_refusal = False
     # The last tool round may have queued a paid job before the stop. Surface
     # its already-redacted recovery hint independently of the final model turn:
     # stdout becomes the JSON final text, even if the wrap-up cannot run.
@@ -3905,20 +3950,25 @@ def finish_stopped(oai, openai, model, messages, base_kwargs, tools, *, budget, 
                 resp = _final_turn(
                     oai, model, messages, base_kwargs, to_openai_tools(tools),
                     budget=budget, ledger=ledger, show=True,
+                    local_tool_refusal=local_tool_refusal,
                 )
         except (_deadline.Stop, openai.OpenAIError, _spend.Refused):
             pass
         else:
-            if messages[-1].get("content"):
+            if resp is None:
+                preserve_refusal = True
+            elif messages[-1].get("content"):
                 return _emit_final(resp, json_out=False)
 
-    del messages[mark:]
-    results = [m["name"] for m in messages if m.get("role") == "tool" and m.get("name")]
+    if not preserve_refusal:
+        del messages[mark:]
+    history = messages[:mark]
+    results = [m["name"] for m in history if m.get("role") == "tool" and m.get("name")]
     summary = f"Session stopped ({reason}) before the model returned a final summary."
     if results:
         summary += f" Last recorded tool results: {', '.join(results[-5:])}."
     last = next(
-        (m["content"] for m in reversed(messages)
+        (m["content"] for m in reversed(history)
          if m.get("role") == "assistant" and m.get("content")),
         None,
     )
@@ -3944,6 +3994,7 @@ def run_loop(
     parallel: bool = False,
     final_emitter: Optional[Callable[[object], int]] = None,
     models: Optional[List[dict]] = None,
+    local_tool_refusal: bool = False,
 ) -> int:
     """Drive the function-calling loop until the model stops (or the cap is hit).
 
@@ -4010,6 +4061,11 @@ def run_loop(
     )
 
     def _force_final(reason: str) -> int:
+        if local_tool_refusal:
+            messages.append({
+                "role": "user",
+                "content": "Stop using tools and briefly summarize the work completed so far.",
+            })
         _compact.maybe_compact(
             oai, model, messages, budget, base_kwargs,
             on_compact=lambda b, a: _progress(
@@ -4026,10 +4082,14 @@ def run_loop(
         if budget is not None and budget.hard_blocked:
             return 2
         print(reason, file=sys.stderr)
-        return emit_final(_final_turn(
+        response = _final_turn(
             oai, model, messages, base_kwargs, oai_tools,
-            budget=budget, ledger=ledger, show=show,
-        ))
+            budget=budget, ledger=ledger, show=show, local_tool_refusal=local_tool_refusal,
+        )
+        if response is None:
+            print("Final summary unavailable because the model requested a tool.")
+            return 0
+        return emit_final(response)
 
     while True:
         _deadline.check()
