@@ -431,6 +431,88 @@ class TestDriveNonInteractive(_DriveCase):
         # *before* spending a plan turn.
         self.assertNotIn("/chat/completions", self.api.paths)
 
+    def assert_code_request_prefixes(self, requests):
+        params = {key: value for key, value in requests[0].items() if key != "messages"}
+        self.assertEqual(params["tool_choice"], "auto")
+        self.assertTrue(params["tools"])
+        self.assertTrue(params["prompt_cache_key"])
+        for previous, current in zip(requests, requests[1:]):
+            self.assertEqual(
+                {key: value for key, value in current.items() if key != "messages"}, params,
+            )
+            prefix = previous["messages"]
+            self.assertGreater(len(current["messages"]), len(prefix))
+            self.assertEqual(current["messages"][:len(prefix)], prefix)
+
+    @needs_openai
+    def test_code_keeps_request_prefixes_while_refusing_plan_and_acceptance_tools(self):
+        self.api.reply_tool_calls([
+            ("write_file", {"path": "refused-plan-a.txt", "content": "never"}),
+            ("write_file", {"path": "refused-plan-b.txt", "content": "never"}),
+        ])
+        self.api.reply("Plan with an acceptance criterion")
+        self.api.reply_tool_call("write_file", {"path": "actual.txt", "content": "done"})
+        self.api.reply("Wrote the file")
+        self.api.reply(
+            '<tool_call>{"name":"write_file","arguments":{"path":"refused-verify.txt",'
+            '"content":"never"}}</tool_call>\nACCEPTANCE: PASS'
+        )
+        self.api.reply("ACCEPTANCE: FAIL")
+        cp = self.run_cli(
+            "code", "write a file", "--root", str(self.project), "--auto", "--json",
+            "--temperature", "0.2", "--max-tokens", "70",
+        )
+        self.assertEqual(cp.returncode, 1, cp.stderr)
+        self.assertEqual(json.loads(cp.stdout)["acceptance"]["verdict"], "fail")
+        self.assertEqual((self.project / "actual.txt").read_text(), "done")
+        for name in ("refused-plan-a.txt", "refused-plan-b.txt", "refused-verify.txt"):
+            self.assertFalse((self.project / name).exists())
+        requests = self.api.bodies("/chat/completions")
+        self.assertEqual(len(requests), 6)
+        self.assert_code_request_prefixes(requests)
+        plan_attempt = next(m for m in requests[1]["messages"] if m.get("tool_calls"))
+        refusals = [m for m in requests[1]["messages"] if m["role"] == "tool"]
+        self.assertEqual(
+            [m["tool_call_id"] for m in refusals],
+            [call["id"] for call in plan_attempt["tool_calls"]],
+        )
+        self.assertTrue(all("refused" in m["content"].lower() for m in refusals))
+        self.assertIn("refused", cp.stderr.lower())
+        self.assertTrue(any(
+            message["role"] == "user" and "Tool call refused" in message["content"]
+            for message in requests[-1]["messages"]
+        ))
+
+    @needs_openai
+    def test_code_refuses_final_tools_after_the_tool_cap(self):
+        self.api.reply_tool_call("write_file", {"path": "actual.txt", "content": "done"})
+        self.api.reply_tool_call("write_file", {"path": "refused-final.txt", "content": "never"})
+        cp = self.run_cli(
+            "code", "write a file", "--root", str(self.project), "--auto", "--json",
+            "--no-plan", "--max-tool-calls", "1",
+        )
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        requests = self.api.bodies("/chat/completions")
+        self.assertEqual(len(requests), 2)
+        self.assert_code_request_prefixes(requests)
+        self.assertEqual((self.project / "actual.txt").read_text(), "done")
+        self.assertFalse((self.project / "refused-final.txt").exists())
+        self.assertIn("refused", cp.stderr.lower())
+        self.assertIn("Final summary", json.loads(cp.stdout)["final"])
+
+    @needs_openai
+    def test_code_plan_does_not_continue_after_a_second_tool_refusal(self):
+        self.api.reply_tool_call("write_file", {"path": "refused.txt", "content": "never"})
+        self.api.reply('<function=write_file>{"path":"refused.txt"}</function>')
+        self.api.reply("An unexpected extra response")
+        cp = self.run_cli("code", "plan a write", "--root", str(self.project), "--plan-only")
+        self.assertEqual(cp.returncode, 1, cp.stderr)
+        requests = self.api.bodies("/chat/completions")
+        self.assertEqual(len(requests), 2)
+        self.assert_code_request_prefixes(requests)
+        self.assertFalse((self.project / "refused.txt").exists())
+        self.assertIn("refused", cp.stderr.lower())
+
     @needs_openai
     def test_code_projected_spend_caps_plan_loop_acceptance_and_retry(self):
         # Every stub reply bills exactly 3 output tokens at $0.001/token.
