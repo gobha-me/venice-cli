@@ -1,4 +1,5 @@
 """Private background-video registry tests (#140)."""
+import fcntl
 import json
 import multiprocessing
 import os
@@ -26,10 +27,19 @@ def _call_with_paused_write(operation, args, ready_to_write, resume):
         operation(*args)
 
 
-def _register_second_job(started, finished):
-    started.set()
-    _video_jobs.remember("second", "m", "https://cdn.example/second")
-    finished.set()
+def _register_second_job(overlap_observed):
+    flock = fcntl.flock
+
+    def signal_on_contention(fd, operation):
+        try:
+            flock(fd, operation | fcntl.LOCK_NB)
+        except BlockingIOError:
+            overlap_observed.set()
+            flock(fd, operation)
+
+    with mock.patch.object(fcntl, "flock", side_effect=signal_on_contention):
+        _video_jobs.remember("second", "m", "https://cdn.example/second")
+    overlap_observed.set()
 
 
 class TestVideoJobRegistry(unittest.TestCase):
@@ -105,12 +115,12 @@ class TestVideoJobRegistry(unittest.TestCase):
 
     def _overlap_with_registration(self, operation, *args):
         context = multiprocessing.get_context("spawn")
-        ready_to_write, resume, started, finished = (context.Event() for _ in range(4))
+        ready_to_write, resume, overlap_observed = (context.Event() for _ in range(3))
         first = context.Process(
             target=_call_with_paused_write,
             args=(operation, args, ready_to_write, resume),
         )
-        second = context.Process(target=_register_second_job, args=(started, finished))
+        second = context.Process(target=_register_second_job, args=(overlap_observed,))
         children = []
         try:
             first.start()
@@ -118,10 +128,9 @@ class TestVideoJobRegistry(unittest.TestCase):
             self.assertTrue(ready_to_write.wait(15), "first process did not try to save")
             second.start()
             children.append(second)
-            self.assertTrue(started.wait(15), "second process did not start registering")
-            # Without a shared lock, the second write can finish while the
-            # first process still holds an old snapshot.
-            finished.wait(2)
+            # Resume the first write only after the second either encountered
+            # the held lock or already committed an overlapping snapshot.
+            self.assertTrue(overlap_observed.wait(15), "second process did not reach the registry")
         finally:
             resume.set()
             for child in children:
@@ -175,6 +184,15 @@ class TestVideoJobRegistry(unittest.TestCase):
             _video_jobs.remember("first", "m", url)
         self.assertNotIn("synthetic-signature", str(cm.exception))
         self.assertFalse(self.path.exists())
+
+    def test_invalid_job_identity_does_not_create_registry_directory(self):
+        path = self.path.parent / "private" / self.path.name
+        with mock.patch.dict(os.environ, {config.ENV_VIDEO_JOBS_FILE: str(path)}):
+            for queue_id, model in (("", "m"), ("first", "")):
+                with self.subTest(queue_id=queue_id, model=model):
+                    with self.assertRaises(_video_jobs.VideoJobStoreError):
+                        _video_jobs.remember(queue_id, model, "https://cdn.example/first")
+                    self.assertFalse(path.parent.exists())
 
 
 if __name__ == "__main__":

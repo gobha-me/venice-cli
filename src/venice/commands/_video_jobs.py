@@ -141,12 +141,13 @@ def remember(queue_id: str, model: str, download_url: str) -> None:
         _egress.validate_https_url(download_url)
     except _egress.EgressPolicyError:
         raise VideoJobStoreError("download URL must be a valid HTTPS URL") from None
+    key = _key(queue_id, model)
     path = _path()
     with _transaction(path):
         now = time.time()
         doc = _load(path, strict=True)
         _prune(doc, now)
-        doc["jobs"][_key(queue_id, model)] = {
+        doc["jobs"][key] = {
             "queue_id": queue_id,
             "model": model,
             "download_url": download_url,
