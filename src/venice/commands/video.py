@@ -21,7 +21,7 @@ import time
 from pathlib import Path
 from typing import Optional, Tuple, Union
 
-from .. import _numeric, billing, config, userconfig
+from .. import _egress, _numeric, billing, config, userconfig
 from ..client import VeniceAPIError
 from . import _models, _queue, _shared, _video_jobs
 
@@ -37,6 +37,16 @@ def _status_retry_hint(queue_id: str, model: str) -> str:
         f"venice video-status {shlex.quote(queue_id)} "
         f"--model {shlex.quote(model)}"
     )
+
+
+def _private_download_error(error: Exception, download_url: Optional[str]) -> str:
+    detail = str(error)
+    if isinstance(download_url, str) and download_url:
+        # The signature may be in the path, which safe_url preserves.
+        detail = detail.replace(download_url, "<private download URL>")
+        detail = detail.replace(_egress.safe_url(download_url), "<private download URL>")
+    return detail
+
 
 # Media inputs (issue #18): a value is passed through when it is already an
 # http(s)/data URL, otherwise it is treated as a local file, size-checked, and
@@ -615,22 +625,25 @@ def _run_generate(args) -> int:
 
     queue_id = queued.get("queue_id") or queued.get("id") or ""
     if not queue_id:
-        print(f"queue response missing queue_id: {queued!r}", file=sys.stderr)
+        print("queue response missing queue_id: no job handle returned", file=sys.stderr)
         return 5
     download_url = queued.get("download_url") or None
 
-    if args.background:
-        if download_url:
-            try:
-                _video_jobs.remember(queue_id, model, download_url)
-            except _video_jobs.VideoJobStoreError as e:
-                print(
-                    f"video: queued as {queue_id}, but could not save private "
-                    f"retrieval metadata: {e}; check later with: "
-                    f"{_status_retry_hint(queue_id, model)}",
-                    file=sys.stderr,
-                )
+    if download_url:
+        try:
+            _video_jobs.remember(queue_id, model, download_url)
+        except _video_jobs.VideoJobStoreError as e:
+            print(
+                f"video: queued as {queue_id}, but could not save private "
+                f"retrieval metadata: {_private_download_error(e, download_url)}; "
+                "check later with: "
+                f"{_status_retry_hint(queue_id, model)}",
+                file=sys.stderr,
+            )
+            if args.background:
                 return 9
+
+    if args.background:
         sys.stdout.write(queue_id + "\n")
         sys.stdout.flush()
         msg = f"queued as {queue_id}; fetch with: venice video-status {queue_id} --model {model}"
@@ -751,7 +764,8 @@ def _retrieve_and_save(
     except VeniceAPIError as e:
         sys.stderr.write("\n")
         print(
-            f"retrieve failed: {e}; check later with: {retry_hint}",
+            f"retrieve failed: {_private_download_error(e, download_url)}; "
+            f"check later with: {retry_hint}",
             file=sys.stderr,
         )
         return _queue.status_to_exit(e)
@@ -794,14 +808,14 @@ def _retrieve_and_save(
             except OSError:
                 pass
 
-    abs_path = out_path.resolve()
-    print(str(abs_path))
-    print(f"wrote {byte_count} bytes to {abs_path}", file=sys.stderr)
-
     try:
         _video_jobs.forget(queue_id, model)
     except _video_jobs.VideoJobStoreError as e:
         print(f"warning: could not clear private video job metadata: {e}", file=sys.stderr)
+
+    abs_path = out_path.resolve()
+    print(str(abs_path))
+    print(f"wrote {byte_count} bytes to {abs_path}", file=sys.stderr)
 
     if not no_cleanup:
         try:

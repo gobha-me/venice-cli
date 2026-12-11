@@ -19,6 +19,7 @@ from urllib.parse import urlsplit
 
 from tests.test_client import FakeResp
 from venice import config
+from venice.cli import main
 from venice.client import VeniceAPIError
 from venice.commands import _shared, _video_jobs, video
 
@@ -1049,6 +1050,103 @@ class GenerationBehavior(VideoFixture):
         )
         self.assertEqual(_video_jobs.lookup(JOB, MODEL), url)
         self.assertEqual(self.stdout.getvalue(), JOB + "\n")
+        self.assertNotIn(url, self.stdout.getvalue() + self.stderr.getvalue())
+
+    def test_foreground_timeout_can_be_recovered_by_video_status(self):
+        url = "https://cdn.test/clip?signature=fixture"
+        target = self.root / "recovered.mp4"
+        trace = self.root / "trace.jsonl"
+        calls = self.generate_steps(
+            ("POST", "/video/retrieve", {"status": "PROCESSING"}),
+            ("POST", "/video/retrieve", {"status": "COMPLETED"}),
+            ("POST", "/video/complete", {}),
+            queued={"queue_id": JOB, "download_url": url},
+        )
+        self.assertEqual(main([
+            "video", "--yes", "--no-balance", "--max-wait", "0",
+            "--trace-api", str(trace), "clouds over a lake",
+        ]), 7)
+        self.assertEqual(self.stdout.getvalue(), "")
+        self.assertIn(f"venice video-status {JOB} --model {MODEL}", self.stderr.getvalue())
+        self.assertEqual(_video_jobs.lookup(JOB, MODEL), url)
+        self.assertEqual((self.root / "jobs.json").stat().st_mode & 0o777, 0o600)
+        self.assertNotIn(url, trace.read_text(encoding="utf-8"))
+
+        opener = mock.Mock()
+        opener.open.return_value = FakeResp(200, CLIP, "video/mp4")
+        with mock.patch("venice.client._egress.build_https_opener", return_value=opener):
+            self.assertEqual(main([
+                "video-status", JOB, "--model", MODEL, "-o", str(target),
+            ]), 0)
+        self.assertEqual(opener.open.call_args.args[0].full_url, url)
+        self.assertEqual(target.read_bytes(), CLIP)
+        self.assertEqual(self.stdout.getvalue(), str(target) + "\n")
+        self.assertIsNone(_video_jobs.lookup(JOB, MODEL))
+        self.assertEqual(calls[-3:], [
+            ("POST", "/video/retrieve", {"model": MODEL, "queue_id": JOB}),
+            ("POST", "/video/retrieve", {"model": MODEL, "queue_id": JOB}),
+            ("POST", "/video/complete", {"model": MODEL, "queue_id": JOB}),
+        ])
+        self.assertNotIn(url, self.stdout.getvalue() + self.stderr.getvalue())
+
+    def test_foreground_save_and_download_failures_keep_private_metadata(self):
+        url = "https://cdn.test/fixture-signature/clip"
+        output_dir = self.root / "outputs"
+        output_dir.mkdir()
+        (output_dir / f"venice-video-{JOB[:8]}.mp4").mkdir()
+        queued = {"queue_id": JOB, "download_url": url}
+        for failure, rc in (("download", 5), ("output", 9)):
+            with self.subTest(failure=failure):
+                self.generate_steps(
+                    ("POST", "/video/retrieve", {"status": "COMPLETED"}),
+                    queued=queued,
+                )
+                opener = mock.Mock()
+                if failure == "download":
+                    opener.open.side_effect = HTTPError(url, 503, "unavailable", {}, None)
+                else:
+                    opener.open.return_value = FakeResp(200, CLIP, "video/mp4")
+                with mock.patch("venice.client._egress.build_https_opener", return_value=opener):
+                    self.assertEqual(main([
+                        "video", "--yes", "--no-balance", "-o", str(output_dir),
+                        "clouds over a lake",
+                    ]), rc)
+                self.assertEqual(_video_jobs.lookup(JOB, MODEL), url)
+                self.assertEqual(list(output_dir.glob(".venice-video-*.tmp")), [])
+                self.assertEqual(self.stdout.getvalue(), "")
+                self.assertNotIn(url, self.stderr.getvalue())
+                _video_jobs.forget(JOB, MODEL)
+
+    def test_foreground_save_clears_private_metadata_even_without_remote_cleanup(self):
+        url = "https://cdn.test/clip?signature=fixture"
+        self.generate_steps(
+            ("POST", "/video/retrieve", {"status": "COMPLETED"}),
+            queued={"queue_id": JOB, "download_url": url},
+        )
+        opener = mock.Mock()
+
+        def open_download(request, **_kwargs):
+            self.assertEqual(request.full_url, url)
+            self.assertEqual(_video_jobs.lookup(JOB, MODEL), url)
+            return FakeResp(200, CLIP, "video/mp4")
+
+        opener.open.side_effect = open_download
+        target = self.root / "foreground.mp4"
+        with mock.patch("venice.client._egress.build_https_opener", return_value=opener):
+            self.assertEqual(main([
+                "video", "--yes", "--no-balance", "--no-cleanup", "-o", str(target),
+                "clouds over a lake",
+            ]), 0)
+        self.assertEqual(target.read_bytes(), CLIP)
+        self.assertIsNone(_video_jobs.lookup(JOB, MODEL))
+        self.assertNotIn(url, self.stdout.getvalue() + self.stderr.getvalue())
+
+    def test_missing_queue_id_does_not_print_the_presigned_url(self):
+        url = "https://cdn.test/clip?signature=fixture"
+        self.generate_steps(queued={"download_url": url})
+        self.assertEqual(main([
+            "video", "--yes", "--no-balance", "clouds over a lake",
+        ]), 5)
         self.assertNotIn(url, self.stdout.getvalue() + self.stderr.getvalue())
 
     def test_background_store_failure_reports_queued_job(self):
