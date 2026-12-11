@@ -1319,6 +1319,41 @@ class TestCodeUsageSurface(unittest.TestCase):
         self.assertLessEqual(calls[1]["timeout"], 30)
         fake.with_options.assert_called_with(max_retries=0)
 
+    def test_projected_spend_refuses_deadline_final(self):
+        from venice import _deadline
+        import time
+
+        ledger = _agent.CostLedger(max_spend=.0045)
+        ledger.bind_pricing({"input": {"usd": 0}, "output": {"usd": 1000}})
+        clock = mock.Mock(wraps=time)
+        clock.monotonic.return_value = time.monotonic()
+        fake, calls = _fake_openai_seq([
+            FakeToolCompletion("plan", usage={"prompt_tokens": 11, "completion_tokens": 3}),
+            FakeToolCompletion("must not buy deadline final"),
+        ])
+        fake.with_options.return_value = fake
+        create = fake.chat.completions.create.side_effect
+
+        def complete(**kwargs):
+            response = create(**kwargs)
+            clock.monotonic.return_value = time.monotonic() + 31
+            return response
+
+        fake.chat.completions.create.side_effect = complete
+        with mock.patch.object(_agent, "usage_ledger", return_value=ledger), \
+             mock.patch.object(_deadline, "time", clock), \
+             mock.patch(__name__ + "._fake_openai_seq", return_value=(fake, calls)):
+            rc, _ = self._run(_code_args(task="x", root=self.root, auto=True,
+                                         json=True, deadline=60, max_tokens=3,
+                                         session_max_spend=.0045), [])
+        self.assertEqual(rc, 1)
+        env = json.loads(self._out.getvalue())
+        self.assertEqual(env["stopped"], "deadline")
+        self.assertIn("Session stopped", env["final"])
+        self.assertNotIn("acceptance", env)
+        self.assertAlmostEqual(env["usage"]["total"], .003)
+        self.assertEqual(len(calls), 1)
+
     def test_stopped_asset_poll_preserves_paid_job_recovery(self):
         import signal
 

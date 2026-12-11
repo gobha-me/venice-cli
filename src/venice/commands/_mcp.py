@@ -849,6 +849,7 @@ def vision_tool(
     max_tokens: Optional[int] = None,
     mode: Optional[str] = None,
     path_authority=None,
+    _completion=None,  # private loop-controlled accounting callback
 ) -> dict:
     """Describe/inspect an image via a delegated multimodal completion.
 
@@ -919,7 +920,8 @@ def vision_tool(
 
     oai = _openai.build_openai(openai, client)
     try:
-        resp = _deadline.completion(oai, **kwargs)
+        resp = (_deadline.completion(oai, **kwargs) if _completion is None
+                else _completion(oai, models, **kwargs))
     except openai.OpenAIError as e:
         detail = _openai._safe_api_error(e, getattr(e, "status_code", None), getattr(client, "api_key", ""))
         return _err(f"vision: API error: {detail}", client=client)
