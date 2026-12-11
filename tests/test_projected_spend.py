@@ -1,10 +1,12 @@
 """#294: a capped code session prices each completion before dispatch."""
 import concurrent.futures
 import threading
+import time
 import unittest
 from types import SimpleNamespace
 from unittest import mock
 
+from venice import _deadline
 from venice.commands import _agent, _compact, _spend
 
 
@@ -99,6 +101,56 @@ class TestProjectedSpend(unittest.TestCase):
         self.assertEqual(client.chat.completions.create.call_count, 1)
         self.assertAlmostEqual(parent.billed_total(), .003)
         self.assertEqual(parent.buckets["vision"]["calls"], 1)
+
+    def test_unreported_response_usage_refuses_further_paid_calls(self):
+        for usage in (None, {}, {"prompt_tokens": 11}, {"completion_tokens": 3}):
+            with self.subTest(usage=usage):
+                parent = ledger(.02)
+                client = fake_client()
+                client.chat.completions.create.return_value.usage = usage
+                child = ledger(None, mirror=(parent, "scout"))
+                _spend.completion(client, ledger=child, model="m", messages=[], max_tokens=3)
+                with self.assertRaises(_spend.Refused):
+                    _spend.completion(client, ledger=parent, model="m", messages=[], max_tokens=3)
+                self.assertEqual(client.chat.completions.create.call_count, 1)
+
+    def test_unknown_transport_bill_blocks_subsequent_completion(self):
+        parent = ledger(.02)
+        client = fake_client()
+        client.chat.completions.create.side_effect = TimeoutError("response lost")
+        with self.assertRaises(TimeoutError):
+            _spend.completion(client, ledger=parent, model="m", messages=[], max_tokens=3)
+        with self.assertRaises(_spend.Refused):
+            _spend.completion(client, ledger=parent, model="m", messages=[], max_tokens=3)
+        self.assertEqual(client.chat.completions.create.call_count, 1)
+
+    def test_deadline_final_does_not_wait_for_in_flight_worker(self):
+        parent = ledger(.02)
+        client = fake_client()
+        held = threading.Event()
+        release = threading.Event()
+
+        def worker():
+            with parent._spend_lock:
+                held.set()
+                release.wait(timeout=2)
+
+        thread = threading.Thread(target=worker)
+        thread.start()
+        try:
+            self.assertTrue(held.wait(timeout=1))
+            # Model finalization has only a tiny remaining grace. The call must
+            # stop while the worker still holds the lock, not after it releases.
+            with _deadline.session(time.monotonic(), .05), _deadline.finalizing():
+                with self.assertRaises(_deadline.Stop):
+                    _spend.completion(client, ledger=parent, model="m",
+                                      messages=[], max_tokens=3)
+                self.assertTrue(parent._spend_lock.locked())
+            client.chat.completions.create.assert_not_called()
+        finally:
+            release.set()
+            thread.join(timeout=3)
+        self.assertFalse(thread.is_alive())
 
     def test_parallel_children_share_parent_gate_but_use_child_model_price(self):
         parent = ledger(.0045, pricing={"input": {"usd": 0}, "output": {"usd": 1}})

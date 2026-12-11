@@ -485,6 +485,7 @@ class CostLedger:
         # One-shot code opts in; chat/REPL and token-only workers keep their gates.
         self.projected_spend = False
         self._spend_lock = threading.Lock()
+        self._spend_uncertain = False
         # #52: an orthogonal cumulative *token* ceiling (prompt+completion), used by
         # per-subagent runs (`--subagent-max-tokens`). Same non-positive->None rule.
         tcap = int(max_tokens) if max_tokens is not None else None
@@ -1191,6 +1192,16 @@ class CostLedger:
             meta = venice_meta
         _dump_raw_usage(usage, meta)
         usage = _usage_dict(usage)
+        cap_owner = _spend.owner(self)
+        if cap_owner is not None and (
+            usage is None or any(
+                type(usage.get(key)) is not int or usage[key] < 0
+                for key in ("prompt_tokens", "completion_tokens")
+            )
+        ):
+            # Keep the measured totals truthful; don't invent a bill. The
+            # caller holds the shared gate lock until record() returns.
+            cap_owner._spend_uncertain = True
         cost = 0.0
         unpriced_turn = False
         # A response with no usage block still costs wall-clock and still moved the

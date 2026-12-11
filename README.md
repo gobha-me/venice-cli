@@ -1400,7 +1400,9 @@ tool schemas and uses the catalog list input/output rates (or the higher cache
 rate if applicable). Output tokens are estimated using the request's
 `max_tokens`, or **32,768** for an unset value; this fallback is only an
 estimate and is not sent as a generation setting. Missing or invalid pricing
-refuses the call. Concurrent rails share the same gate and billed total.
+refuses the call. If a call fails or does not report both token tallies, the
+session refuses further completions because its bill is uncertain. Concurrent
+rails share the same gate and billed total; contention honors the deadline.
 This is a local estimate, not a provider-enforced billing limit: actual usage
 can differ from the estimate. Media tools and chat/interactive REPL spend
 gates are unchanged.

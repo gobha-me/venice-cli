@@ -29,6 +29,21 @@ def owner(ledger):
 
 
 @contextlib.contextmanager
+def _deadline_lock(lock):
+    # A finalization turn may contend with a worker the deadline path has
+    # stopped waiting for. Poll rather than wait past its finalization grace.
+    while True:
+        _deadline.check()
+        if lock.acquire(timeout=0.05):
+            break
+    try:
+        _deadline.check()
+        yield
+    finally:
+        lock.release()
+
+
+@contextlib.contextmanager
 def _guard(ledger, kwargs):
     cap_owner = owner(ledger)
     if cap_owner is None:
@@ -36,7 +51,9 @@ def _guard(ledger, kwargs):
         return
     # Hold through usage recording, not just the check. Concurrent rails
     # otherwise each see the same remaining money and can both spend it.
-    with cap_owner._spend_lock:
+    with _deadline_lock(cap_owner._spend_lock):
+        if cap_owner._spend_uncertain:
+            raise Refused("prior completion usage is unknown; refusing further --session-max-spend calls")
         if ledger.invalid_pricing or ledger._in is None or ledger._out is None:
             raise Refused("unknown or invalid model pricing for --session-max-spend")
         # Count serialized UTF-8 bytes (one estimated token per byte), including
@@ -65,15 +82,24 @@ def completion(oai, *, ledger=None, bucket=None, **kwargs):
     """Gate a completion and record its returned usage as one accounting step."""
     with _guard(ledger, kwargs):
         started = time.monotonic()
-        if owner(ledger) is not None:
+        cap_owner = owner(ledger)
+        if cap_owner is not None:
             with_options = getattr(oai, "with_options", None)
             if callable(with_options):
                 oai = with_options(max_retries=0)
-        resp = _deadline.completion(oai, **kwargs)
-        cost = 0.0
-        if ledger is not None:
-            cost = ledger.record(
-                getattr(resp, "usage", None),
-                seconds=time.monotonic() - started, bucket=bucket,
-            )
-        return resp, cost
+        try:
+            resp = _deadline.completion(oai, **kwargs)
+            cost = 0.0
+            if ledger is not None:
+                cost = ledger.record(
+                    getattr(resp, "usage", None),
+                    seconds=time.monotonic() - started, bucket=bucket,
+                )
+            return resp, cost
+        except BaseException:
+            # A failed/interrupted transport may have reached the provider,
+            # or accounting may itself have failed. Without a response bill
+            # we cannot safely buy another turn.
+            if cap_owner is not None:
+                cap_owner._spend_uncertain = True
+            raise
