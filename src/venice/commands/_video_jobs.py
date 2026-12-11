@@ -1,17 +1,19 @@
 """Private local registry for server-issued VPS video download URLs.
 
 Queue ids and models are safe public handles; presigned download URLs are not.  This
-0600 atomic store binds the latter to the former across a background CLI process
-boundary without returning the URL to an MCP host or model transcript.
+0600 atomic store binds the latter to the former across CLI processes without
+returning the URL to an MCP host or model transcript.
 """
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import os
 import tempfile
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Optional
 
@@ -68,14 +70,35 @@ def _load(path: Path, *, strict: bool) -> dict:
     return doc
 
 
+@contextmanager
+def _transaction(path: Path):
+    # Replacing the data file changes its inode. Lock a stable sibling for
+    # the entire transaction and leave it in place after closing the fd.
+    lock_path = path.with_name(path.name + ".lock")
+    with _LOCK:
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        except OSError as e:
+            raise VideoJobStoreError(f"cannot open private video job registry lock: {e}") from None
+        try:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX)
+            except OSError as e:
+                raise VideoJobStoreError(f"cannot lock private video job registry: {e}") from None
+            yield
+        finally:
+            os.close(fd)
+
+
 def _save(path: Path, doc: dict) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     fd, tmp_name = tempfile.mkstemp(
         prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent)
     )
     tmp = Path(tmp_name)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
+            os.fchmod(f.fileno(), 0o600)
             json.dump(doc, f, indent=2, sort_keys=True)
             f.write("\n")
             f.flush()
@@ -87,10 +110,6 @@ def _save(path: Path, doc: dict) -> None:
         except OSError:
             pass
         raise
-    try:
-        os.chmod(path, 0o600)
-    except OSError:
-        pass
 
 
 def _prune(doc: dict, now: float) -> bool:
@@ -120,11 +139,11 @@ def remember(queue_id: str, model: str, download_url: str) -> None:
         raise VideoJobStoreError("download URL is required")
     try:
         _egress.validate_https_url(download_url)
-    except _egress.EgressPolicyError as e:
-        raise VideoJobStoreError(str(e)) from None
+    except _egress.EgressPolicyError:
+        raise VideoJobStoreError("download URL must be a valid HTTPS URL") from None
     path = _path()
-    now = time.time()
-    with _LOCK:
+    with _transaction(path):
+        now = time.time()
         doc = _load(path, strict=True)
         _prune(doc, now)
         doc["jobs"][_key(queue_id, model)] = {
@@ -144,26 +163,32 @@ def lookup(queue_id: str, model: str) -> Optional[str]:
     """Return the bound URL, pruning expired entries as a side effect."""
     path = _path()
     now = time.time()
-    with _LOCK:
-        doc = _load(path, strict=True)
-        changed = _prune(doc, now)
-        entry = doc["jobs"].get(_key(queue_id, model))
-        if changed and path.exists():
-            try:
-                _save(path, doc)
-            except OSError as e:
-                raise VideoJobStoreError(
-                    f"cannot update private video job registry: {e}"
-                ) from None
+    doc = _load(path, strict=True)
+    if _prune(doc, now):
+        # The first read can use the atomic snapshot. Reload under the lock
+        # before publishing any pruning changes.
+        with _transaction(path):
+            doc = _load(path, strict=True)
+            if _prune(doc, now) and path.exists():
+                try:
+                    _save(path, doc)
+                except OSError as e:
+                    raise VideoJobStoreError(
+                        f"cannot update private video job registry: {e}"
+                    ) from None
+    entry = doc["jobs"].get(_key(queue_id, model))
     value = entry.get("download_url") if isinstance(entry, dict) else None
     return value if isinstance(value, str) and value else None
 
 
 def forget(queue_id: str, model: str) -> None:
     path = _path()
-    with _LOCK:
+    key = _key(queue_id, model)
+    if key not in _load(path, strict=True)["jobs"]:
+        return
+    with _transaction(path):
         doc = _load(path, strict=True)
-        if doc["jobs"].pop(_key(queue_id, model), None) is None:
+        if doc["jobs"].pop(key, None) is None:
             return
         try:
             _save(path, doc)
