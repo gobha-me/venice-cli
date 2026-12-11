@@ -1391,6 +1391,27 @@ lacks it, so a correct run whose model phrased its verdict loosely still exits 0
 never emitted a parseable verdict even after the re-prompt (the work may still be
 complete — a loud stderr warning is printed).
 
+**One-shot code session spend cap** (`--session-max-spend USD`, #294). Before
+every chat completion (plan/re-plan, execution, forced or deadline final,
+compaction, acceptance/retry, subagent rails and delegated vision), code checks the billed total
+plus the projected next-call cost against the cap. The projection estimates
+uncached prompt tokens from the serialized UTF-8 byte length of messages and
+tool schemas and uses the catalog list input/output rates (or the higher cache
+rate if applicable). Output tokens are estimated using the request's
+`max_tokens`, or **32,768** for an unset value; this fallback is only an
+estimate and is not sent as a generation setting. Missing or invalid pricing
+refuses the call. Concurrent rails share the same gate and billed total.
+This is a local estimate, not a provider-enforced billing limit: actual usage
+can differ from the estimate. Media tools and chat/interactive REPL spend
+gates are unchanged.
+
+If a parent completion is refused, code stops rather than buying a final turn that
+would exceed the cap. The exit code is **1**; the JSON envelope carries
+`stopped: "session-max-spend"` and the usage incurred so far. When acceptance
+was requested but refused (including its retry), the envelope contains
+`acceptance.verdict: "skipped"`, `acceptance.passed: null` and
+`acceptance.reason: "session-max-spend"`. This is not an acceptance pass.
+
 **What the run cost.** A finished run prints one line to **stderr** —
 `code: 2m 14s wall (1m 02s tools) -- cost: $0.0431 (tokens prompt=48201 completion=3904, cache 94.0% hit)`
 — so

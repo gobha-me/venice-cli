@@ -51,6 +51,7 @@ from . import (
     _openai,
     _repl,
     _review,
+    _spend,
     _session,
     _steer,
 )
@@ -412,9 +413,9 @@ def register(subparsers) -> None:
     grp.add_argument(
         "--session-max-spend", type=_numeric.finite_float, default=None, metavar="USD",
         dest="session_max_spend",
-        help="Cap total chat-completion spend for this run (#66): meters the "
-        "model's calls from server token usage and stops starting new turns at "
-        "the cap. Distinct from --max-spend (the per-call asset-tool cap).",
+        help="Estimated total chat-completion spend limit (#294): one-shot code "
+        "checks projected list-price cost before each completion. Interactive "
+        "code retains the post-turn gate. Distinct from --max-spend (assets).",
     )
     grp.add_argument(
         "--deadline", type=_deadline.seconds, default=None, metavar="SECONDS",
@@ -591,16 +592,10 @@ def _no_tool_turn(oai, model, messages, gen_kwargs, oai_tools, *, ledger=None) -
     carry the whole transcript as prompt, which makes them among the largest calls
     in a run -- a reported cost that skipped them would understate it badly.
     """
-    _t0 = time.monotonic()
-    resp = _deadline.completion(
-        oai, model=model, messages=messages, tools=oai_tools, tool_choice="none",
+    resp, _ = _spend.completion(
+        oai, ledger=ledger, model=model, messages=messages, tools=oai_tools, tool_choice="none",
         **gen_kwargs,
     )
-    if ledger is not None:
-        # #99: the highest-value bracket in the change. These turns carry the whole
-        # transcript (see above), so they are the largest rows in the trace -- a trace
-        # whose biggest calls read `n/a` would be worse than no trace at all.
-        ledger.record(getattr(resp, "usage", None), seconds=time.monotonic() - _t0)
     msg = resp.choices[0].message if getattr(resp, "choices", None) else None
     return _agent._assistant_dict(msg)
 
@@ -949,6 +944,9 @@ def _run_session(args, session) -> int:
     # already-stamped guard also assumes this ledger reaches `_run_oneshot` un-restored
     # (see its docstring) -- true here, since only the REPL restores, on its own path.
     ledger = _agent.usage_ledger(args, models, model)
+    ledger.projected_spend = not interactive and ledger.max_spend is not None and (
+        getattr(args, "session_max_spend", None) is not None
+    )
     # #77: opt-in web-discovery rail. Built once (root-independent) and shared between the
     # parent tool list and the scout's read-only inner set (a "docs scout"); workers never
     # get it (category "web" is in no spawn role). `models` is in scope from the guard above.
@@ -1067,6 +1065,7 @@ def _run_oneshot(args, oai, openai, model, tools, system, gen_kwargs, root, task
     # The fallback keeps this function callable on its own, as the tests do.
     if ledger is None:
         ledger = _agent.usage_ledger(args, models, model)
+        ledger.projected_spend = ledger.max_spend is not None
     t0 = time.monotonic()   # #81: the whole run is the window; see `_finish`
     human = [0.0]           # seconds spent waiting on *you* at a prompt, excluded
 
@@ -1095,6 +1094,17 @@ def _run_oneshot(args, oai, openai, model, tools, system, gen_kwargs, root, task
                     plan_message = _no_tool_turn(oai, model, messages, gen_kwargs,
                                                  oai_tools, ledger=ledger)
                     plan_text = plan_message.get("content") or ""
+                except _spend.Refused as e:
+                    _finish(ledger, t0, human, json_out=args.json)
+                    print(f"code: {e}", file=sys.stderr)
+                    if args.json:
+                        print(json.dumps({
+                            "root": root, "task": task, "plan": plan_text,
+                            "mode": mode, "final": None, "stopped": _spend.REASON,
+                            "resolved_models": dict(resolved_models or {}),
+                            "usage": ledger.to_dict(),
+                        }, allow_nan=False))
+                    return 1
                 except openai.OpenAIError as e:
                     _deadline.check()
                     _finish(ledger, t0, human, json_out=args.json)
@@ -1198,6 +1208,7 @@ def _run_oneshot(args, oai, openai, model, tools, system, gen_kwargs, root, task
                   file=sys.stderr)
             active = None
     final_text = None
+    spend_stopped = False
     budget = _budget_for(args, archive)
     if budget is not None:
         budget.protected_system_messages = _compact.leading_system_count(messages)
@@ -1221,6 +1232,11 @@ def _run_oneshot(args, oai, openai, model, tools, system, gen_kwargs, root, task
                     )
                     if loop_rc != 0:
                         _deadline.check()
+            except _spend.Refused as e:
+                spend_stopped = True
+                loop_rc = 1
+                print(f"code: {e}", file=sys.stderr)
+                print("Session spend cap stopped execution before a final summary.")
             except (_deadline.Stop, openai.OpenAIError) as e:
                 if _deadline.reason() is None:
                     _finish(ledger, t0, human, json_out=args.json)
@@ -1252,7 +1268,7 @@ def _run_oneshot(args, oai, openai, model, tools, system, gen_kwargs, root, task
         return 130
 
     stopped = _deadline.reason()
-    if loop_rc != 0 and stopped is None:
+    if loop_rc != 0 and stopped is None and not spend_stopped:
         # In particular, byte-safety refusal returns 2 before any oversized
         # completion. Do not follow that local stop with the out-of-loop
         # acceptance request; persist the inspectable partial session instead.
@@ -1269,7 +1285,9 @@ def _run_oneshot(args, oai, openai, model, tools, system, gen_kwargs, root, task
     # --- Acceptance check ---
     verdict = None          # None = skipped; else 'pass' | 'fail' | 'unknown'
     report = None
-    if stopped is None and not args.no_verify and not args.no_plan:
+    if spend_stopped and not args.no_verify and not args.no_plan:
+        verdict = "skipped"
+    if stopped is None and not spend_stopped and not args.no_verify and not args.no_plan:
         verify_mark = len(messages)
         messages.append({"role": "user", "content": _VERIFY_MSG})
         try:
@@ -1286,6 +1304,10 @@ def _run_oneshot(args, oai, openai, model, tools, system, gen_kwargs, root, task
                 retry = retry_message.get("content") or ""
                 report = f"{report}\n{retry}" if report else retry
                 parsed = _parse_verdict(retry)
+        except _spend.Refused as e:
+            spend_stopped = True
+            verdict = "skipped"
+            print(f"code: acceptance skipped: {e}", file=sys.stderr)
         except (_deadline.Stop, openai.OpenAIError) as e:
             stopped = _deadline.reason()
             if stopped is None:
@@ -1295,6 +1317,8 @@ def _run_oneshot(args, oai, openai, model, tools, system, gen_kwargs, root, task
         if stopped is not None:
             del messages[verify_mark:]
             report = None
+        elif spend_stopped:
+            del messages[verify_mark:]
         else:
             verdict = parsed or "unknown"
             if not args.json:
@@ -1342,7 +1366,14 @@ def _run_oneshot(args, oai, openai, model, tools, system, gen_kwargs, root, task
         }
         if stopped is not None:
             envelope["stopped"] = stopped
-        if report is not None:
+        if spend_stopped and stopped is None:
+            envelope["stopped"] = _spend.REASON
+        if verdict == "skipped":
+            envelope["acceptance"] = {
+                "verdict": "skipped", "passed": None, "report": report,
+                "reason": _spend.REASON,
+            }
+        elif report is not None:
             envelope["acceptance"] = {
                 "verdict": verdict,                                    # pass|fail|unknown
                 "passed": {"pass": True, "fail": False}.get(verdict),  # None when unknown
@@ -1357,6 +1388,8 @@ def _run_oneshot(args, oai, openai, model, tools, system, gen_kwargs, root, task
                   sys.stdout, indent=2, default=str, allow_nan=False)
         sys.stdout.write("\n")
 
+    if spend_stopped:
+        return 1
     if stopped is not None:
         return min(loop_rc, 1)
     return {None: 0, "pass": 0, "fail": 1, "unknown": 10}[verdict]

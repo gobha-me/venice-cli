@@ -432,6 +432,98 @@ class TestDriveNonInteractive(_DriveCase):
         self.assertNotIn("/chat/completions", self.api.paths)
 
     @needs_openai
+    def test_code_projected_spend_caps_plan_loop_acceptance_and_retry(self):
+        # Every stub reply bills exactly 3 output tokens at $0.001/token.
+        # Free input isolates the output projection from the system/tool schema
+        # size. With max_tokens=3, a refused next turn would exceed the cap.
+        for cap, texts, expected_calls, expected_acceptance in (
+            (0.002, ["plan"], 0, None),
+            (0.0045, ["plan", "done"], 1, "skipped"),
+            (0.0075, ["plan", "done", "ACCEPTANCE: PASS"], 2, "skipped"),
+            (0.0105, ["plan", "done", "unclear", "ACCEPTANCE: PASS"], 3, "skipped"),
+        ):
+            with self.subTest(cap=cap):
+                self.api.reset()
+                self.api.set_models("text", [{
+                    "id": "priced", "type": "text",
+                    "model_spec": {
+                        "traits": ["default"],
+                        "capabilities": {"supportsFunctionCalling": True},
+                        "pricing": {"input": {"usd": 0}, "output": {"usd": 1000}},
+                    },
+                }])
+                for reply in texts:
+                    self.api.reply(reply)
+                cp = self.run_cli(
+                    "code", "add a docstring", "--root", str(self.project),
+                    "--auto", "--json", "--max-tokens", "3",
+                    "--session-max-spend", str(cap),
+                )
+                self.assertTrue(cp.stdout, cp.stderr)
+                env = json.loads(cp.stdout)
+                self.assertLessEqual(env["usage"]["total"], cap)
+                self.assertLessEqual(env["usage"]["billed_total"], cap)
+                self.assertAlmostEqual(env["usage"]["total"], 0.003 * expected_calls)
+                self.assertEqual(len(self.api.bodies("/chat/completions")), expected_calls)
+                self.assertEqual(cp.returncode, 1, cp.stderr)
+                if expected_acceptance:
+                    self.assertEqual(env["acceptance"]["verdict"], expected_acceptance)
+                    self.assertIsNone(env["acceptance"]["passed"])
+                    self.assertEqual(env["acceptance"]["reason"], "session-max-spend")
+                else:
+                    self.assertNotIn("acceptance", env)
+
+    @needs_openai
+    def test_code_projected_spend_allows_acceptance_that_fits(self):
+        self.api.set_models("text", [{
+            "id": "priced", "type": "text",
+            "model_spec": {
+                "traits": ["default"],
+                "capabilities": {"supportsFunctionCalling": True},
+                "pricing": {"input": {"usd": 0}, "output": {"usd": 1000}},
+            },
+        }])
+        for reply in ("plan", "done", "ACCEPTANCE: PASS"):
+            self.api.reply(reply)
+        cp = self.run_cli(
+            "code", "add a docstring", "--root", str(self.project),
+            "--auto", "--json", "--max-tokens", "3",
+            "--session-max-spend", "0.0091",
+        )
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        env = json.loads(cp.stdout)
+        self.assertEqual(env["acceptance"]["verdict"], "pass")
+        self.assertAlmostEqual(env["usage"]["total"], .009)
+        self.assertNotIn("stopped", env)
+        self.assertEqual(len(self.api.bodies("/chat/completions")), 3)
+
+    @needs_openai
+    def test_code_projected_spend_refuses_tool_cap_forced_final(self):
+        self.api.set_models("text", [{
+            "id": "priced", "type": "text",
+            "model_spec": {
+                "traits": ["default"],
+                "capabilities": {"supportsFunctionCalling": True},
+                "pricing": {"input": {"usd": 0}, "output": {"usd": 1000}},
+            },
+        }])
+        self.api.reply("plan")
+        self.api.reply_tool_call("read_file", {"path": "missing.txt"})
+        self.api.reply("must not buy a forced final")
+        self.api.reply("must not buy acceptance either")
+        cp = self.run_cli(
+            "code", "read a file", "--root", str(self.project),
+            "--auto", "--json", "--max-tokens", "3",
+            "--max-tool-calls", "1", "--session-max-spend", "0.0075",
+        )
+        self.assertEqual(cp.returncode, 1, cp.stderr)
+        env = json.loads(cp.stdout)
+        self.assertEqual(env["stopped"], "session-max-spend")
+        self.assertEqual(env["acceptance"]["verdict"], "skipped")
+        self.assertAlmostEqual(env["usage"]["total"], .006)
+        self.assertEqual(len(self.api.bodies("/chat/completions")), 2)
+
+    @needs_openai
     def test_code_footer_reports_the_cache_state(self):
         # #100 at the process level. The run footer had NO pty/subprocess coverage
         # at all before this -- and it is the single surface a one-shot `venice code`

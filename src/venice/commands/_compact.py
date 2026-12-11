@@ -46,12 +46,11 @@ Two behavioral notes:
 from __future__ import annotations
 
 import math
-import time
 from dataclasses import dataclass
 from typing import List, Optional, Tuple
 
 from .. import _deadline
-from . import _context_archive, _openai, _shared
+from . import _context_archive, _openai, _shared, _spend
 
 # Rough chars-per-token for English/code text. Deliberately conservative
 # (overestimate tokens) so the fallback triggers compaction a little early
@@ -517,16 +516,15 @@ def compact_messages(
     kwargs.pop("stream_options", None)
     kwargs.pop("tools", None)
     kwargs.setdefault("max_tokens", SUMMARY_MAX_TOKENS)
-    _t0 = time.monotonic()
     try:
-        resp = _deadline.completion(
-            oai,
+        resp, cost = _spend.completion(
+            oai, ledger=ledger, bucket="compaction",
             model=model,
             messages=build_summary_prompt(prefix, preserve_images=preserve_images),
             tool_choice="none",
             **kwargs,
         )
-    except _deadline.Stop:
+    except (_deadline.Stop, _spend.Refused):
         if archive is not None:
             archive.discard(staged)
         raise
@@ -548,13 +546,6 @@ def compact_messages(
     # this is a FRESH prefix (system + a flattened transcript), so it reads ~0% cached
     # every time and would fabricate a cache cliff in the one artifact that exists to
     # detect real ones.
-    cost = 0.0
-    if ledger is not None:
-        cost = ledger.record(
-            getattr(resp, "usage", None),
-            seconds=time.monotonic() - _t0,
-            bucket="compaction",
-        )
     summary = ""
     if getattr(resp, "choices", None):
         summary = (resp.choices[0].message.content or "").strip()

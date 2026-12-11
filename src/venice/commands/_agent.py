@@ -50,6 +50,7 @@ from . import _models
 from . import _compact
 from . import _openai
 from . import _shared
+from . import _spend
 from . import image as _image
 from . import image_edit as _image_edit
 from . import upscale as _upscale
@@ -99,6 +100,7 @@ class _ToolRuntime:
 
     model: str
     models: Optional[List[dict]] = None
+    ledger: Optional[CostLedger] = None
 
 
 @dataclass(frozen=True)
@@ -480,6 +482,9 @@ class CostLedger:
         # A non-positive cap means "uncapped" (mirrors --max-tool-calls 0).
         cap = _numeric.finite_float(max_spend) if max_spend is not None else None
         self.max_spend = cap if (cap is not None and cap > 0) else None
+        # One-shot code opts in; chat/REPL and token-only workers keep their gates.
+        self.projected_spend = False
+        self._spend_lock = threading.Lock()
         # #52: an orthogonal cumulative *token* ceiling (prompt+completion), used by
         # per-subagent runs (`--subagent-max-tokens`). Same non-positive->None rule.
         tcap = int(max_tokens) if max_tokens is not None else None
@@ -2132,9 +2137,9 @@ def run_web_search(oai, model: str, query: str, *, mode: str = "on",
     query = (query or "").strip()
     if not query:
         return {"status": "error", "message": "web_search requires a non-empty 'query'"}
-    _t0 = time.monotonic()  # #99: this ledger is a throwaway, but a documented exception
-    resp = _deadline.completion(
-        oai,
+    led = subagent_ledger(models, model, mirror=mirror)
+    resp, cost = _spend.completion(
+        oai, ledger=led,
         model=model,
         messages=[{"role": "user", "content": query}],
         extra_body={
@@ -2153,8 +2158,6 @@ def run_web_search(oai, model: str, query: str, *, mode: str = "on",
     # with a parent) also banks the call into the parent's `web_search` bucket, which is
     # what finally puts these tokens on the books: pre-#117 only `cost_estimate_usd`
     # survived and every token count died here.
-    led = subagent_ledger(models, model, mirror=mirror)
-    cost = led.record(getattr(resp, "usage", None), seconds=time.monotonic() - _t0)
     # Best-effort: report None (unknown) -- not $0.00 -- when we can't estimate, i.e. the
     # model price is unknown OR the response carried no usage tokens. A billed feature that
     # reports 0.0 reads as "free", which is worse than an honest "unknown".
@@ -2930,7 +2933,7 @@ def select(categories=None, names=None, exclude=None) -> set:
 
 # Loop-controlled kwargs the model must never supply (stripped defensively).
 _CONTROLLED = (
-    "confirm", "max_spend", "output_dir", "path_authority", "download_url",
+    "confirm", "max_spend", "output_dir", "path_authority", "download_url", "_completion",
 )
 
 
@@ -3265,6 +3268,16 @@ def builtin_tools(
                         (followup,),
                     )
 
+                owner = _spend.owner(runtime.ledger) if isinstance(runtime, _ToolRuntime) else None
+                if owner is not None:
+                    def complete(oai, catalog, **kwargs):
+                        vision_ledger = subagent_ledger(
+                            catalog, kwargs["model"], mirror=(owner, "vision"),
+                        )
+                        response, _ = _spend.completion(oai, ledger=vision_ledger, **kwargs)
+                        return response
+
+                    controlled["_completion"] = complete
                 result = impl(client, **controlled, **values)
                 if isinstance(result, dict) and result.get("status") == "ok":
                     result = {**result, "mode": "delegate"}
@@ -3821,16 +3834,13 @@ def _emit_final(resp, json_out: bool) -> int:
 
 
 def _final_turn(oai, model, messages, base_kwargs, oai_tools, *, budget, ledger, show):
-    started = time.monotonic()
     with _Spinner("finishing", enabled=show):
-        resp = _deadline.completion(
-            oai, model=model, messages=messages, tools=oai_tools,
+        resp, _ = _spend.completion(
+            oai, ledger=ledger, model=model, messages=messages, tools=oai_tools,
             tool_choice="none", **base_kwargs,
         )
     if budget is not None:
         budget.observe(getattr(resp, "usage", None), messages)
-    if ledger is not None:
-        ledger.record(getattr(resp, "usage", None), seconds=time.monotonic() - started)
     msg = resp.choices[0].message if getattr(resp, "choices", None) else None
     messages.append(_assistant_dict(msg))
     return resp
@@ -3885,7 +3895,7 @@ def finish_stopped(oai, openai, model, messages, base_kwargs, tools, *, budget, 
                     oai, model, messages, base_kwargs, to_openai_tools(tools),
                     budget=budget, ledger=ledger, show=True,
                 )
-        except (_deadline.Stop, openai.OpenAIError):
+        except (_deadline.Stop, openai.OpenAIError, _spend.Refused):
             pass
         else:
             if messages[-1].get("content"):
@@ -3963,7 +3973,7 @@ def run_loop(
     """
     oai_tools = to_openai_tools(tools)
     dispatch = dispatch_map(tools)
-    runtime = _ToolRuntime(model=model, models=models)
+    runtime = _ToolRuntime(model=model, models=models, ledger=ledger)
     if budget is not None and budget.protected_system_messages is None:
         budget.protected_system_messages = _compact.leading_system_count(messages)
     calls_made = 0
@@ -4023,7 +4033,7 @@ def run_loop(
                     "content": "[steering message received mid-run]\n" + _steer,
                 })
         # Spend gate (#66): don't start a new paid turn once the cap is hit.
-        if ledger is not None and ledger.invalid_pricing:
+        if ledger is not None and ledger.invalid_pricing and _spend.owner(ledger) is None:
             print(
                 "chat: model catalog contains invalid non-finite pricing; "
                 "refusing to start a paid turn",
@@ -4062,10 +4072,9 @@ def run_loop(
             # transport-oversized. Do not follow a local refusal with the exact
             # request we already know is unsafe (the #241 HTTP 413 chain).
             return 2
-        _t0 = time.monotonic()
         with _Spinner("thinking", enabled=show):
-            resp = _deadline.completion(
-                oai,
+            resp, _ = _spend.completion(
+                oai, ledger=ledger,
                 model=model,
                 messages=messages,
                 tools=oai_tools,
@@ -4074,13 +4083,6 @@ def run_loop(
             )
         if budget is not None:
             budget.observe(getattr(resp, "usage", None), messages)
-        if ledger is not None:
-            # #99: see `_force_final` -- caller-stamped, and deliberately NOT folded into
-            # `elapsed_seconds`. Unlike the per-tool windows these are strictly serial on
-            # any one ledger (subagents each get their own), so their sum can never exceed
-            # wall and `_call_lines` needs no `[concurrent]` marker.
-            ledger.record(getattr(resp, "usage", None),
-                          seconds=time.monotonic() - _t0)
         cache_event = (
             ledger.cache_guard_event(model) if ledger is not None else None
         )
