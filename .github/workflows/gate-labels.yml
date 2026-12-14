@@ -1,0 +1,35 @@
+# Agent: Talos (Infra Lead), requested by Atlas 2026-12-13. Fails while a review gate label is on the PR, so the merge button stays red until the gate is lifted.
+# Gate labels: needs-argus, needs-aegis, needs-lead, needs-owner. Read-only: no secrets, no third-party actions, GITHUB_TOKEN with read permissions only.
+name: gate-labels
+
+on:
+  pull_request:
+    types: [opened, labeled, unlabeled, synchronize]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  gate-labels:
+    name: gate-labels
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Fail while a gate label is on the PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          # Live labels (not the possibly stale event payload): a re-run after the label is removed passes without a new push.
+          labels=$(gh pr view "$PR_NUMBER" --json labels --jq '.labels[].name')
+          echo "Labels on PR #$PR_NUMBER:"
+          printf '%s\n' "$labels" | sed 's/^/  - /'
+          blocked=$(printf '%s\n' "$labels" | grep -x -E 'needs-argus|needs-aegis|needs-lead|needs-owner' || true)
+          if [ -n "$blocked" ]; then
+            echo "::error title=gate-labels::Gate label(s) still on this PR: $(printf '%s' "$blocked" | tr '\n' ' '). The reviewer who owns the gate removes it; this check re-runs when labels change."
+            exit 1
+          fi
+          echo "No gate label on this PR."
