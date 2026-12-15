@@ -5,7 +5,7 @@ loop (`_agent`, #15) in a coding-oriented harness with an explicit **plan ->
 acceptance -> run** workflow, so it serves a human at a terminal, a shell script, or
 a controlling LLM identically:
 
-1. **Plan.** One model turn with ``tool_choice="none"`` (no side effects) emits a
+1. **Plan.** A text-only model turn (with local tool refusal) emits a
    numbered plan + acceptance criteria.
 2. **Acceptance boundary**, crossable three ways: an interactive prompt on a TTY
    (``a``uto / ``s``tep / ``e``dit / ``N``o); the ``--auto``/``--manual`` flags; or
@@ -15,7 +15,7 @@ a controlling LLM identically:
 3. **Execute.** :func:`_agent.run_loop` with the accepted plan seeded in; autonomous
    (``--auto`` -> every tool auto-approved) or manual (per-step confirm gate on the
    ``paid=True`` write/edit/run tools).
-4. **Acceptance check.** A final ``tool_choice="none"`` turn reports each criterion
+4. **Acceptance check.** A final text-only turn reports each criterion
    met/unmet and ends with an ``ACCEPTANCE: PASS``/``FAIL`` verdict. The parse is
    format-tolerant and re-prompts once for the verdict line if the first reply lacks
    it; ``--json`` emits the verdict structured. The exit code reflects it: 0 = pass
@@ -150,12 +150,13 @@ _PROCEED_MSG = (
 )
 _VERIFY_MSG = (
     "Now check the acceptance criteria from your plan against what you actually did. "
+    "Do not call tools. "
     "For each criterion, state MET or NOT MET in one line. Then output a final line "
     "that is exactly 'ACCEPTANCE: PASS' if every criterion is met, or "
     "'ACCEPTANCE: FAIL' otherwise."
 )
 _VERIFY_RETRY_MSG = (
-    "Your reply did not end with the required verdict line. Reply with nothing but a "
+    "A text-only verdict is required. Do not call tools. Reply with nothing but a "
     "single line that is exactly 'ACCEPTANCE: PASS' if every acceptance criterion is "
     "met, or 'ACCEPTANCE: FAIL' otherwise."
 )
@@ -584,20 +585,19 @@ def _human_pause(acc):
         acc[0] += time.monotonic() - t
 
 
-def _no_tool_turn(oai, model, messages, gen_kwargs, oai_tools, *, ledger=None) -> dict:
-    """One completion with tools advertised but ``tool_choice="none"`` (no side
-    effects) -- used for the plan turn and the acceptance-check turn.
+def _no_tool_turn(oai, model, messages, gen_kwargs, oai_tools, *, ledger=None) -> Optional[dict]:
+    """Request text while keeping the loop's API tool parameters and refusing calls locally.
 
     #81: these run OUTSIDE `run_loop`, so nothing else records their usage. They
     carry the whole transcript as prompt, which makes them among the largest calls
     in a run -- a reported cost that skipped them would understate it badly.
     """
     resp, _ = _spend.completion(
-        oai, ledger=ledger, model=model, messages=messages, tools=oai_tools, tool_choice="none",
+        oai, ledger=ledger, model=model, messages=messages, tools=oai_tools, tool_choice="auto",
         **gen_kwargs,
     )
     msg = resp.choices[0].message if getattr(resp, "choices", None) else None
-    return _agent._assistant_dict(msg)
+    return _agent._append_text_only_reply(messages, msg)
 
 
 # Promoted to `_agent` (#52): the scout subagent firewalls its stdout the same way,
@@ -1093,6 +1093,14 @@ def _run_oneshot(args, oai, openai, model, tools, system, gen_kwargs, root, task
                     # so recording per call (not once) is what makes the total honest.
                     plan_message = _no_tool_turn(oai, model, messages, gen_kwargs,
                                                  oai_tools, ledger=ledger)
+                    if plan_message is None:
+                        messages.append({"role": "user", "content": _PLAN_INSTRUCTION})
+                        plan_message = _no_tool_turn(oai, model, messages, gen_kwargs,
+                                                     oai_tools, ledger=ledger)
+                    if plan_message is None:
+                        _finish(ledger, t0, human, json_out=args.json)
+                        print("code: no text-only plan after one retry", file=sys.stderr)
+                        return 1
                     plan_text = plan_message.get("content") or ""
                 except _spend.Refused as e:
                     _finish(ledger, t0, human, json_out=args.json)
@@ -1109,7 +1117,6 @@ def _run_oneshot(args, oai, openai, model, tools, system, gen_kwargs, root, task
                     _deadline.check()
                     _finish(ledger, t0, human, json_out=args.json)
                     return _openai.status_to_exit(openai, e, "code")
-                messages.append(plan_message)
                 _deadline.check()
 
                 if args.plan_only:
@@ -1228,7 +1235,7 @@ def _run_oneshot(args, oai, openai, model, tools, system, gen_kwargs, root, task
                         oai, model, messages, gen_kwargs, tools,
                         max_tool_calls=max_calls, yes=yes, json_out=False,
                         budget=budget, ledger=ledger, steer_drain=steer_drain,
-                        parallel=parallel, models=models,
+                        parallel=parallel, models=models, local_tool_refusal=True,
                     )
                     if loop_rc != 0:
                         _deadline.check()
@@ -1243,7 +1250,7 @@ def _run_oneshot(args, oai, openai, model, tools, system, gen_kwargs, root, task
                     return _openai.status_to_exit(openai, e, "code")
                 loop_rc = _agent.finish_stopped(
                     oai, openai, model, messages, gen_kwargs, tools,
-                    budget=budget, ledger=ledger,
+                    budget=budget, ledger=ledger, local_tool_refusal=True,
                 )
         if buf is not None:
             final_text = buf.getvalue().strip()
@@ -1293,15 +1300,16 @@ def _run_oneshot(args, oai, openai, model, tools, system, gen_kwargs, root, task
         try:
             report_message = _no_tool_turn(oai, model, messages, gen_kwargs, oai_tools,
                                            ledger=ledger)
-            report = report_message.get("content") or ""
+            verify_mark = len(messages)
+            report = (report_message or {}).get("content") or ""
             parsed = _parse_verdict(report)
             if parsed is None:      # re-prompt ONCE for the exact verdict line
-                messages.append(report_message)
                 messages.append({"role": "user", "content": _VERIFY_RETRY_MSG})
                 retry_message = _no_tool_turn(
                     oai, model, messages, gen_kwargs, oai_tools, ledger=ledger,
                 )
-                retry = retry_message.get("content") or ""
+                verify_mark = len(messages)
+                retry = (retry_message or {}).get("content") or ""
                 report = f"{report}\n{retry}" if report else retry
                 parsed = _parse_verdict(retry)
         except _spend.Refused as e:

@@ -260,25 +260,25 @@ class TestCodeCommand(unittest.TestCase):
             _code_args(task="do x", root=self.root, plan_only=True), seq, stdout=out)
         self.assertEqual(rc, 0)
         self.assertEqual(len(calls), 1)                 # only the plan turn
-        self.assertEqual(calls[0]["tool_choice"], "none")
+        self.assertEqual(calls[0]["tool_choice"], "auto")
         self.assertEqual(out.getvalue(), plan + "\n")
 
     # --- autonomous happy path with a real file write ---
     def test_auto_executes_and_writes_file(self):
         seq = [
-            FakeToolCompletion("plan: write hello"),                     # plan (none)
+            FakeToolCompletion("plan: write hello"),                     # plan
             FakeToolCompletion(tool_calls=[
                 _write_call("c1", "hello.py", "def hi():\n    return 1\n")]),
             FakeToolCompletion("done -- wrote hello.py"),               # exec final
-            FakeToolCompletion("- works: MET\nACCEPTANCE: PASS"),        # verify (none)
+            FakeToolCompletion("- works: MET\nACCEPTANCE: PASS"),        # verify
         ]
         rc, calls = self._run(
             _code_args(task="add hello", root=self.root, auto=True), seq)
         self.assertEqual(rc, 0)
         self.assertEqual(len(calls), 4)
-        self.assertEqual(calls[0]["tool_choice"], "none")   # plan
+        self.assertEqual(calls[0]["tool_choice"], "auto")   # plan
         self.assertEqual(calls[1]["tool_choice"], "auto")   # execute loop
-        self.assertEqual(calls[3]["tool_choice"], "none")   # acceptance check
+        self.assertEqual(calls[3]["tool_choice"], "auto")   # acceptance check
         plan_request = calls[0]["messages"]
         execute_request = calls[1]["messages"]
         self.assertEqual(execute_request[:len(plan_request)], plan_request)
@@ -620,7 +620,7 @@ class TestCodeCommand(unittest.TestCase):
             _code_args(task="x", root=self.root, auto=True), seq)
         self.assertEqual(rc, 0)
         self.assertEqual(len(calls), 4)                 # extra re-prompt turn
-        self.assertEqual(calls[3]["tool_choice"], "none")
+        self.assertEqual(calls[3]["tool_choice"], "auto")
 
     def test_acceptance_retry_replays_the_complete_assistant_message(self):
         seq = [
@@ -1315,9 +1315,56 @@ class TestCodeUsageSurface(unittest.TestCase):
         self.assertNotIn("acceptance", envelope)
         self.assertEqual(envelope["usage"]["prompt_tokens"], 300)
         self.assertEqual(envelope["usage"]["api_calls_total"], 2)
-        self.assertEqual([c["tool_choice"] for c in calls], ["none", "none"])
+        self.assertEqual([c["tool_choice"] for c in calls], ["auto", "auto"])
+        self.assertEqual(
+            {k: v for k, v in calls[0].items() if k not in {"messages", "timeout"}},
+            {k: v for k, v in calls[1].items() if k not in {"messages", "timeout"}},
+        )
+        prefix = calls[0]["messages"]
+        self.assertGreater(len(calls[1]["messages"]), len(prefix))
+        self.assertEqual(calls[1]["messages"][:len(prefix)], prefix)
         self.assertLessEqual(calls[1]["timeout"], 30)
         fake.with_options.assert_called_with(max_retries=0)
+
+    def test_deadline_wrapup_refuses_tools_without_retry(self):
+        from venice import _deadline
+        import time
+
+        clock = mock.Mock(wraps=time)
+        clock.monotonic.return_value = time.monotonic()
+        fake, calls = _fake_openai_seq([
+            FakeToolCompletion("plan", usage=self._usage(1)),
+            FakeToolCompletion(
+                tool_calls=[_write_call("refused", "no-write.txt", "never")],
+                usage=self._usage(2),
+            ),
+        ])
+        fake.with_options.return_value = fake
+        create = fake.chat.completions.create.side_effect
+
+        def complete(**kwargs):
+            response = create(**kwargs)
+            if len(calls) == 1:
+                clock.monotonic.return_value = time.monotonic() + 31
+            return response
+
+        fake.chat.completions.create.side_effect = complete
+        with mock.patch.object(_deadline, "time", clock), \
+             mock.patch(__name__ + "._fake_openai_seq", return_value=(fake, calls)):
+            rc, _ = self._run(_code_args(task="x", root=self.root, auto=True,
+                                         json=True, deadline=60), [])
+        self.assertEqual(rc, 1)
+        self.assertEqual([c["tool_choice"] for c in calls], ["auto", "auto"])
+        self.assertFalse((Path(self.root) / "no-write.txt").exists())
+        envelope = json.loads(self._out.getvalue())
+        self.assertEqual(envelope["stopped"], "deadline")
+        self.assertIn("Session stopped", envelope["final"])
+        self.assertNotIn("acceptance", envelope)
+        self.assertEqual(envelope["usage"]["api_calls_total"], 2)
+        session, = self._sessions()
+        messages = json.loads(Path(session).read_text())["messages"]
+        self.assertEqual(messages[-1]["tool_call_id"], "refused")
+        self.assertIn("refused", messages[-1]["content"].lower())
 
     def test_projected_spend_refuses_deadline_final(self):
         from venice import _deadline
@@ -1455,7 +1502,7 @@ class TestCodeUsageSurface(unittest.TestCase):
         interrupted = []
 
         def complete(**kwargs):
-            if kwargs["tool_choice"] == "auto":
+            if kwargs["messages"][-1].get("content") == code_command._PROCEED_MSG:
                 interrupted.append(True)
                 self.assertNotEqual(signal.getsignal(signal.SIGTERM), previous)
                 signal.raise_signal(signal.SIGTERM)
@@ -1474,7 +1521,7 @@ class TestCodeUsageSurface(unittest.TestCase):
         self.assertEqual(envelope["final"], "closing summary")
         self.assertNotIn("acceptance", envelope)
         self.assertEqual(envelope["usage"]["api_calls_total"], 2)
-        self.assertEqual([c["tool_choice"] for c in calls], ["none", "none"])
+        self.assertEqual([c["tool_choice"] for c in calls], ["auto", "auto"])
         self.assertLessEqual(calls[1]["timeout"], 15)
 
     def test_sigterm_does_not_retry_an_interrupted_cap_forced_final(self):
@@ -1509,7 +1556,7 @@ class TestCodeUsageSurface(unittest.TestCase):
                     rc, _ = self._run(_code_args(task="x", root=self.root, auto=True,
                                                  json=True), [])
                 self.assertEqual(rc, 1)
-                self.assertEqual(attempts, ["none", "none"])
+                self.assertEqual(attempts, ["auto", "auto"])
                 envelope = json.loads(self._out.getvalue())
                 self.assertEqual(envelope["stopped"], "sigterm")
                 self.assertIn("Session stopped", envelope["final"])
