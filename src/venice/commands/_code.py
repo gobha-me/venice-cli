@@ -1228,6 +1228,23 @@ def web_search_tool(oai, model: str, *, models=None, search_model=None,
     )
 
 
+def limit_media_tools(tools, cap: float, *, allow_unknown: bool = False):
+    """Share a pre-call reservation ceiling across code and delegated asset tools."""
+    ceiling = _mcp.MediaSpendCeiling(cap, allow_unknown=allow_unknown)
+
+    def wrap(tool):
+        def invoke(arguments, *, confirm=False):
+            token = _mcp._media_ceiling.set(ceiling)
+            try:
+                return tool.invoke(arguments, confirm=confirm)
+            finally:
+                _mcp._media_ceiling.reset(token)
+        return dataclasses.replace(tool, invoke=invoke)
+
+    return [wrap(t) if t.paid and t.category in {"image", "audio", "video"} else t
+            for t in tools]
+
+
 def _meter(tool: _agent.Tool, cap: float, spent: list) -> _agent.Tool:
     """Wrap a paid `tool` in a per-worker spend meter over the shared `spent` accumulator.
 

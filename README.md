@@ -933,6 +933,17 @@ Details and safety:
   the block is handed back to the model, which adapts. `--yes` auto-approves every
   paid call (this bypasses the per-call cap — `--max-tool-calls` still bounds the
   count). The model itself can never raise its spending authority.
+- **Cumulative media ceiling** (`venice code --media-max-spend USD`, #345) is
+  opt-in per CLI invocation and applies to built-in paid image, audio and video
+  tools, including delegated asset calls. It reserves quoted/estimated USD
+  before authorization even under `--auto`; an attempted charge is not refunded
+  locally if its response fails. Unknown-price media is refused by default.
+  `--allow-unknown-media-price` explicitly permits unquoted calls outside that
+  estimate (actual spend can then exceed it). A resume starts a new invocation
+  and needs a fresh ceiling. This is not a server-side billing limit and does not
+  meter chat completions or arbitrary external commands; use
+  `--session-max-spend` separately for model turns.
+
 - **Session spend cap** (`--session-max-spend`, #66) meters the *chat completions
   themselves* — not just paid tools. Each turn's server-reported `usage` is
   priced against the session model's per-1M-token catalog rate; once the running

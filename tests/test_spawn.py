@@ -704,6 +704,26 @@ class TestSpawnTool(_ScoutBase):
         self.assertAlmostEqual(out["spent_usd"], 2.70)               # handoff provenance
         self.assertEqual(out["spend_cap_usd"], 2.00)
 
+    def test_invocation_ceiling_is_shared_by_parent_and_delegated_asset_tools(self):
+        from venice.commands import _mcp
+
+        def invoke(args, *, confirm=False):
+            gate = _mcp.check_spend(0.60, confirm=confirm, max_spend=0.10,
+                                    label="image")
+            return gate or {"status": "ok", "cost_estimate_usd": 0.60}
+
+        tool = _agent.Tool("venice_image", "fake image", {}, invoke,
+                           paid=True, category="image")
+        parent = _code.limit_media_tools([tool], 1.20)
+        self.assertEqual(parent[0].invoke({}, confirm=True)["status"], "ok")
+        with mock.patch.object(_agent, "run_spawn", self._spend_run("venice_image", 2)):
+            result = _code.spawn_tool(None, "m", {}, parent).invoke(
+                {"task": "make art", "role": "asset"})
+        self.assertEqual(result["_statuses"], ["ok", "error"])
+        self.assertEqual(parent[0].invoke({}, confirm=True)["status"], "error")
+        # Invocations outside this wrapper retain stock confirmation semantics.
+        self.assertEqual(tool.invoke({}, confirm=True)["status"], "ok")
+
     def test_blocked_envelope_has_status_blocked_not_error(self):
         tool, _seen = _fake_paid_tool(cost=5.0)  # one call overshoots a $2 cap
         captured = {}

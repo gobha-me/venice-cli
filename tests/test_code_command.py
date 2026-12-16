@@ -556,6 +556,73 @@ class TestCodeCommand(unittest.TestCase):
         # the model supplied only prompt; control kwargs are injected, not from args
         self.assertEqual(stub.call_args.kwargs.get("prompt"), "a hero sprite")
 
+    def _mock_media_session(self, **options):
+        from tests.test_client import FakeResp
+        import base64
+        from venice.commands import _mcp
+
+        (Path(self.root) / "base.png").write_bytes(b"\x89PNG\r\n\x1a\nfixture")
+        paid = []
+        def http(req, timeout=None):
+            if req.data is None:
+                if "type=image" in req.full_url:
+                    return FakeResp(200, json.dumps({"data": [{
+                        "id": "venice-sd35",
+                        "model_spec": {"pricing": {"image": {"usd": 0.60}}},
+                    }]}).encode(), "application/json")
+                return _urlopen_ok()(req, timeout)
+            if req.full_url.endswith("/image/generate"):
+                paid.append("image")
+                return FakeResp(200, json.dumps({
+                    "images": [base64.b64encode(b"fixture").decode()],
+                }).encode(), "application/json")
+            if req.full_url.endswith("/image/background-remove"):
+                paid.append("dynamic")
+                return FakeResp(200, b"image fixture", "image/png")
+            self.fail("unexpected mock request: " + req.full_url)
+
+        seq = [
+            FakeToolCompletion("plan"),
+            FakeToolCompletion(tool_calls=[
+                _FnCall("c1", "venice_image", '{"prompt":"one"}')]),
+            FakeToolCompletion(tool_calls=[
+                _FnCall("c2", "venice_image", '{"prompt":"two"}')]),
+            FakeToolCompletion(tool_calls=[
+                _FnCall("c3", "venice_bg_remove", '{"input_path":"base.png"}')]),
+            FakeToolCompletion("done"),
+            FakeToolCompletion("ACCEPTANCE: PASS"),
+        ]
+        with mock.patch.dict(os.environ, {"VENICE_MCP_MAX_SPEND": "0.10"}), \
+             mock.patch.object(_mcp, "check_spend", wraps=_mcp.check_spend) as spend:
+            rc, calls = self._run(
+                _code_args(task="draw", root=self.root, auto=True, assets=True, **options),
+                seq, urlopen=http,
+            )
+        self.assertEqual(rc, 0)
+        self.assertEqual([c.args[0] for c in spend.call_args_list], [0.6, 0.6, None])
+        self.assertTrue(all(c.kwargs["confirm"] for c in spend.call_args_list))
+        return paid, calls
+
+    def test_stock_auto_bypasses_per_call_cap_and_unknown_price(self):
+        paid, _ = self._mock_media_session()
+        self.assertEqual(paid, ["image", "image", "dynamic"])
+
+    def test_media_ceiling_blocks_over_remaining_and_unknown_even_under_auto(self):
+        paid, calls = self._mock_media_session(media_max_spend=0.90)
+        self.assertEqual(paid, ["image"])
+        results = [json.loads(m["content"]) for m in calls[-2]["messages"]
+                   if m["role"] == "tool"]
+        self.assertEqual(results[0]["status"], "ok")
+        self.assertEqual(results[1]["status"], "error")
+        self.assertIn("cumulative", results[1]["message"])
+        self.assertEqual(results[2]["status"], "error")
+        self.assertIn("unknown", results[2]["message"])
+
+    def test_media_ceiling_explicit_unknown_price_opt_in(self):
+        paid, _ = self._mock_media_session(media_max_spend=0.90,
+                                           allow_unknown_media_price=True)
+        self.assertEqual(paid, ["image", "dynamic"])
+
     def test_video_asset_dispatches_with_confirm_under_auto(self):
         seq = [
             FakeToolCompletion("plan"),

@@ -1426,6 +1426,35 @@ class TestSpendHelpers(unittest.TestCase):
         with mock.patch.dict(os.environ, {}, clear=True):
             self.assertEqual(_mcp.resolve_max_spend(None), _mcp.DEFAULT_MCP_MAX_SPEND)
 
+    def test_cumulative_media_reservations_are_atomic_and_not_refunded(self):
+        import concurrent.futures
+        ceiling = _mcp.MediaSpendCeiling(0.30)
+
+        def reserve():
+            token = _mcp._media_ceiling.set(ceiling)
+            try:
+                return _mcp.check_spend(0.10, confirm=True, max_spend=0.01, label="image")
+            finally:
+                _mcp._media_ceiling.reset(token)
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+            results = list(pool.map(lambda _: reserve(), range(8)))
+        self.assertEqual(sum(result is None for result in results), 3)
+        self.assertTrue(all(r["status"] == "error" for r in results if r is not None))
+        # A reservation is deliberately retained after an ambiguous/failed POST.
+        self.assertIsNotNone(reserve())
+
+    def test_media_ceiling_does_not_reserve_unconfirmed_calls(self):
+        ceiling = _mcp.MediaSpendCeiling(0.10)
+        token = _mcp._media_ceiling.set(ceiling)
+        try:
+            result = _mcp.check_spend(0.10, confirm=False, max_spend=0.01, label="image")
+            self.assertEqual(result["status"], "confirmation_required")
+            self.assertIsNone(_mcp.check_spend(
+                0.10, confirm=True, max_spend=0.01, label="image"))
+        finally:
+            _mcp._media_ceiling.reset(token)
+
     def test_check_spend_paths(self):
         self.assertIsNone(_mcp.check_spend(0.05, confirm=False, max_spend=0.10, label="x"))
         self.assertIsNone(_mcp.check_spend(9.9, confirm=True, max_spend=0.10, label="x"))
