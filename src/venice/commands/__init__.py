@@ -8,6 +8,7 @@ from . import (
     completion,
     config,
     contact_sheet,
+    decision,
     embed,
     image,
     image_edit,
@@ -44,6 +45,7 @@ def register_all(subparsers) -> None:
     video.register_status(subparsers)
     chat.register(subparsers)
     responses.register(subparsers)
+    decision.register(subparsers)
     tts.register(subparsers)
     transcribe.register(subparsers)
     image.register(subparsers)

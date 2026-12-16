@@ -15,7 +15,9 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from contextlib import suppress
 from contextvars import ContextVar
+from http.client import HTTPException
 from pathlib import Path
 from typing import Any, Callable, Optional, Tuple, Union
 
@@ -68,6 +70,21 @@ def _is_json_content_type(content_type: str) -> bool:
     return base == "application/json" or base.endswith("+json")
 
 
+def _decision_trace_body(body: dict) -> dict:
+    """Copy the fields that carry submitted inline media before tracing."""
+    traced = body.copy()
+    if traced.get("images"):
+        traced["images"] = "[REDACTED_MEDIA]"
+    assets = traced.get("assets")
+    if isinstance(assets, dict):
+        traced["assets"] = {
+            name: {**asset, "data_base64": "[REDACTED_MEDIA]"}
+            if isinstance(asset, dict) and "data_base64" in asset else asset
+            for name, asset in assets.items()
+        }
+    return traced
+
+
 class VeniceClient:
     def __init__(
         self,
@@ -104,6 +121,11 @@ class VeniceClient:
         on_line: Optional[Callable[[bytes], None]] = None,
     ) -> Tuple[int, str, bytes]:
         self.last_meta = None
+        # A Decision response can reflect submitted media in any field.
+        omit_response = (method == "POST" and path in ("/decisions", "/systemone")
+                         and isinstance(json_body, dict)
+                         and bool(json_body.get("images") or json_body.get("assets")))
+
         url = self.base_url + path
         if params:
             url += "?" + urllib.parse.urlencode(params, doseq=True)
@@ -133,17 +155,20 @@ class VeniceClient:
         req.add_unredirected_header(
             "Authorization", f"Bearer {self.api_key}"
         )
-        trace = (_trace_http.Call(self.trace_path, self.api_key, method, path,
-                                 {"body": json_body, "params": params,
-                                  "multipart": multipart is not None})
-                 if self.trace_path else None)
+        trace = None
+        if self.trace_path:
+            traced_body = _decision_trace_body(json_body) if omit_response else json_body
+            trace = _trace_http.Call(self.trace_path, self.api_key, method, path,
+                                     {"body": traced_body, "params": params,
+                                      "multipart": multipart is not None})
         trace_status, trace_ctype, trace_raw = 0, "", None
         try:
             with urllib.request.urlopen(req, timeout=_deadline.io_timeout(self.timeout)) as resp:
-                self.last_meta = _response_meta.capture(resp.headers, self.api_key)
-                ctype = resp.headers.get("Content-Type", "")
                 trace_status = getattr(resp, "status", 200)
-                trace_ctype = ctype
+                ctype = resp.headers.get("Content-Type", "")
+                if not omit_response:
+                    self.last_meta = _response_meta.capture(resp.headers, self.api_key)
+                    trace_ctype = ctype
                 if on_line is not None and _content_type_base(ctype) == "text/event-stream":
                     lines = []
                     for line in resp:
@@ -152,9 +177,15 @@ class VeniceClient:
                     body = b"".join(lines)
                 else:
                     body = resp.read()
-                trace_raw = body
+                if not omit_response:
+                    trace_raw = body
                 return trace_status, ctype, body
         except urllib.error.HTTPError as e:
+            if omit_response:
+                trace_status = e.code
+                with suppress(OSError, HTTPException, ValueError):
+                    e.close()
+                raise VeniceAPIError(trace_status, path, "response details omitted") from None
             self.last_meta = _response_meta.capture(e.headers, self.api_key)
             err_body = b""
             try:
@@ -168,21 +199,26 @@ class VeniceClient:
                 pass
             trace_status, trace_ctype, trace_raw = e.code, err_ctype, err_body
             self._raise_api_error(e.code, url, err_body, err_ctype)
-        except urllib.error.URLError as e:
-            if isinstance(e.reason, (TimeoutError, socket.timeout)):
+        except (OSError, HTTPException, ValueError) as e:
+            if not omit_response and not isinstance(e, OSError):
+                raise
+            reason = e.reason if isinstance(e, urllib.error.URLError) else e
+            if isinstance(reason, (TimeoutError, socket.timeout)):
                 detail = "request timed out"
+            elif omit_response:
+                detail = "could not read response" if trace_status else "connection error"
             else:
-                detail = _redact.redact_text(f"connection error: {e.reason}", self.api_key)
-            raise VeniceAPIError(0, url, detail) from None
-        except (TimeoutError, socket.timeout):
-            raise VeniceAPIError(0, url, "request timed out") from None
-        except OSError as e:
-            raise VeniceAPIError(0, url, _redact.redact_text(f"connection error: {e}", self.api_key)) from None
+                detail = _redact.redact_text(f"connection error: {reason}", self.api_key)
+            raise VeniceAPIError(trace_status if omit_response else 0,
+                                 path if omit_response else url, detail) from None
         finally:
             if trace is not None:
-                active_error = sys.exc_info()[1]
-                error = type(active_error).__name__ if active_error is not None else None
-                trace.finish(trace_status, self.last_meta, trace_ctype, trace_raw, error)
+                if omit_response:
+                    trace.finish(trace_status, None, "", None, omitted=True)
+                else:
+                    active_error = sys.exc_info()[1]
+                    error = type(active_error).__name__ if active_error is not None else None
+                    trace.finish(trace_status, self.last_meta, trace_ctype, trace_raw, error)
 
     def post_json(self, path: str, body: dict) -> dict:
         status, ctype, raw = self.request("POST", path, json_body=body)

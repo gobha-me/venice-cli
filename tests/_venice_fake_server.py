@@ -111,6 +111,23 @@ class FakeVenice:
         self.transcription = {"text": "hello world", "timestamps": {"word": [
             {"word": "hello", "start": 0.0, "end": 0.5}]}}
         self.transcription_status = 200
+        self.decision_status = 200
+        self.decision_response_raw = None
+        self.decision_http_raw = None  # Includes framing for transport failure tests.
+        self.decision_content_type = "application/json"
+        self.decision_error_payload = {"error": {"message": "fixture decision failure"}}
+        self.decision_payload = {
+            "model": "jev-latest",
+            "answers": {
+                "closed": {"type": "noul", "noul": 0.91},
+                "platform": {"type": "choice", "choice": "4", "confidence": 0.8,
+                             "probabilities": {"3": 0.1, "4": 0.9}},
+                "evidence": {"type": "score", "score": 0.8, "confidence": 0.6,
+                             "legend": {"0": "not enough", "1": "directly supported"},
+                             "probabilities": {"0": 0.2, "1": 0.8}},
+            },
+            "usage": {"input_tokens": 18, "output_tokens": 7},
+        }
         self.responses_events = None
         self.responses_pause = None
         self.responses_payload = {
@@ -338,9 +355,11 @@ def _make_handler(api: FakeVenice):
             return path, urllib.parse.parse_qs(parsed.query), body
 
         def _send_json(self, payload, status=200):
-            raw = json.dumps(payload).encode("utf-8")
+            self._send_bytes(json.dumps(payload).encode("utf-8"), status, "application/json")
+
+        def _send_bytes(self, raw, status, content_type):
             self.send_response(status)
-            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(raw)))
             self.send_header("Connection", "close")
             for name, value in api.response_headers.items():
@@ -381,6 +400,17 @@ def _make_handler(api: FakeVenice):
                     self._send_response_events()
                 else:
                     self._send_json(api.responses_payload)
+            elif path in ("/decisions", "/systemone"):
+                if api.decision_http_raw is not None:
+                    self.close_connection = True
+                    self.wfile.write(api.decision_http_raw)
+                    return
+                payload = (api.decision_payload if api.decision_status == 200
+                           else api.decision_error_payload)
+                raw = api.decision_response_raw
+                if raw is None:
+                    raw = json.dumps(payload).encode("utf-8")
+                self._send_bytes(raw, api.decision_status, api.decision_content_type)
             elif path == "/audio/transcriptions":
                 if api.transcription_status != 200:
                     self._send_json({"error": {"message": "fixture failure"}},

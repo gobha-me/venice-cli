@@ -1576,6 +1576,283 @@
         }
       }
     },
+    "POST /decisions": {
+      "operation_id": "createDecision",
+      "parameters": [
+        {
+          "in": "header",
+          "name": "Accept-Encoding",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "request_bodies": {
+        "application/json": {
+          "additionalProperties": false,
+          "properties": {
+            "assets": {
+              "additionalProperties": {
+                "additionalProperties": false,
+                "properties": {
+                  "data_base64": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "format": {
+                    "enum": [
+                      "jpeg",
+                      "jpg",
+                      "png"
+                    ],
+                    "type": "string"
+                  },
+                  "type": {
+                    "enum": [
+                      "image"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "data_base64",
+                  "format"
+                ],
+                "type": "object"
+              },
+              "type": "object"
+            },
+            "images": {
+              "items": {
+                "anyOf": [
+                  {
+                    "maxLength": 13631488,
+                    "minLength": 1,
+                    "pattern": "^data:image\\/(?:png|jpeg|jpg);base64,[A-Za-z0-9+/]+=*$",
+                    "type": "string"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "base64": {
+                        "maxLength": 13631488,
+                        "minLength": 1,
+                        "pattern": "^[A-Za-z0-9+/]+=*$",
+                        "type": "string"
+                      },
+                      "content_type": {
+                        "enum": [
+                          "image/jpeg",
+                          "image/jpg",
+                          "image/png"
+                        ],
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "base64",
+                      "content_type"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              },
+              "maxItems": 4,
+              "minItems": 1,
+              "type": "array"
+            },
+            "model": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "enum": [
+                    "clef",
+                    "clef-api",
+                    "jev-latest"
+                  ],
+                  "type": "string"
+                }
+              ]
+            },
+            "questions": {
+              "additionalProperties": {
+                "oneOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "criteria": {
+                        "properties": {
+                          "false": {
+                            "type": "string"
+                          },
+                          "true": {
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "instructions": {
+                        "anyOf": [
+                          {
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          {
+                            "additionalProperties": {
+                              "nullable": true
+                            },
+                            "type": "object"
+                          },
+                          {
+                            "items": {
+                              "nullable": true
+                            },
+                            "minItems": 1,
+                            "type": "array"
+                          }
+                        ]
+                      },
+                      "type": {
+                        "enum": [
+                          "noul"
+                        ],
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "instructions",
+                      "type"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "criteria": {
+                        "additionalProperties": {
+                          "nullable": true,
+                          "type": "string"
+                        },
+                        "type": "object"
+                      },
+                      "instructions": {
+                        "anyOf": [
+                          {
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          {
+                            "additionalProperties": {
+                              "nullable": true
+                            },
+                            "type": "object"
+                          },
+                          {
+                            "items": {
+                              "nullable": true
+                            },
+                            "minItems": 1,
+                            "type": "array"
+                          }
+                        ]
+                      },
+                      "type": {
+                        "enum": [
+                          "choice"
+                        ],
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "criteria",
+                      "instructions",
+                      "type"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "criteria": {
+                        "items": {
+                          "type": "string"
+                        },
+                        "minItems": 2,
+                        "type": "array"
+                      },
+                      "instructions": {
+                        "anyOf": [
+                          {
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          {
+                            "additionalProperties": {
+                              "nullable": true
+                            },
+                            "type": "object"
+                          },
+                          {
+                            "items": {
+                              "nullable": true
+                            },
+                            "minItems": 1,
+                            "type": "array"
+                          }
+                        ]
+                      },
+                      "type": {
+                        "enum": [
+                          "score"
+                        ],
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "criteria",
+                      "instructions",
+                      "type"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              },
+              "type": "object"
+            },
+            "state": {
+              "anyOf": [
+                {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "additionalProperties": {
+                    "nullable": true
+                  },
+                  "type": "object"
+                },
+                {
+                  "items": {
+                    "nullable": true
+                  },
+                  "minItems": 1,
+                  "type": "array"
+                }
+              ]
+            }
+          },
+          "required": [
+            "model",
+            "questions",
+            "state"
+          ],
+          "type": "object"
+        }
+      }
+    },
     "POST /embeddings": {
       "operation_id": "createEmbedding",
       "parameters": [
@@ -4423,6 +4700,283 @@
         }
       }
     },
+    "POST /systemone": {
+      "operation_id": "createDecisionSystemOne",
+      "parameters": [
+        {
+          "in": "header",
+          "name": "Accept-Encoding",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "request_bodies": {
+        "application/json": {
+          "additionalProperties": false,
+          "properties": {
+            "assets": {
+              "additionalProperties": {
+                "additionalProperties": false,
+                "properties": {
+                  "data_base64": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "format": {
+                    "enum": [
+                      "jpeg",
+                      "jpg",
+                      "png"
+                    ],
+                    "type": "string"
+                  },
+                  "type": {
+                    "enum": [
+                      "image"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "data_base64",
+                  "format"
+                ],
+                "type": "object"
+              },
+              "type": "object"
+            },
+            "images": {
+              "items": {
+                "anyOf": [
+                  {
+                    "maxLength": 13631488,
+                    "minLength": 1,
+                    "pattern": "^data:image\\/(?:png|jpeg|jpg);base64,[A-Za-z0-9+/]+=*$",
+                    "type": "string"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "base64": {
+                        "maxLength": 13631488,
+                        "minLength": 1,
+                        "pattern": "^[A-Za-z0-9+/]+=*$",
+                        "type": "string"
+                      },
+                      "content_type": {
+                        "enum": [
+                          "image/jpeg",
+                          "image/jpg",
+                          "image/png"
+                        ],
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "base64",
+                      "content_type"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              },
+              "maxItems": 4,
+              "minItems": 1,
+              "type": "array"
+            },
+            "model": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "enum": [
+                    "clef",
+                    "clef-api",
+                    "jev-latest"
+                  ],
+                  "type": "string"
+                }
+              ]
+            },
+            "questions": {
+              "additionalProperties": {
+                "oneOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "criteria": {
+                        "properties": {
+                          "false": {
+                            "type": "string"
+                          },
+                          "true": {
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "instructions": {
+                        "anyOf": [
+                          {
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          {
+                            "additionalProperties": {
+                              "nullable": true
+                            },
+                            "type": "object"
+                          },
+                          {
+                            "items": {
+                              "nullable": true
+                            },
+                            "minItems": 1,
+                            "type": "array"
+                          }
+                        ]
+                      },
+                      "type": {
+                        "enum": [
+                          "noul"
+                        ],
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "instructions",
+                      "type"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "criteria": {
+                        "additionalProperties": {
+                          "nullable": true,
+                          "type": "string"
+                        },
+                        "type": "object"
+                      },
+                      "instructions": {
+                        "anyOf": [
+                          {
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          {
+                            "additionalProperties": {
+                              "nullable": true
+                            },
+                            "type": "object"
+                          },
+                          {
+                            "items": {
+                              "nullable": true
+                            },
+                            "minItems": 1,
+                            "type": "array"
+                          }
+                        ]
+                      },
+                      "type": {
+                        "enum": [
+                          "choice"
+                        ],
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "criteria",
+                      "instructions",
+                      "type"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "criteria": {
+                        "items": {
+                          "type": "string"
+                        },
+                        "minItems": 2,
+                        "type": "array"
+                      },
+                      "instructions": {
+                        "anyOf": [
+                          {
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          {
+                            "additionalProperties": {
+                              "nullable": true
+                            },
+                            "type": "object"
+                          },
+                          {
+                            "items": {
+                              "nullable": true
+                            },
+                            "minItems": 1,
+                            "type": "array"
+                          }
+                        ]
+                      },
+                      "type": {
+                        "enum": [
+                          "score"
+                        ],
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "criteria",
+                      "instructions",
+                      "type"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              },
+              "type": "object"
+            },
+            "state": {
+              "anyOf": [
+                {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "additionalProperties": {
+                    "nullable": true
+                  },
+                  "type": "object"
+                },
+                {
+                  "items": {
+                    "nullable": true
+                  },
+                  "minItems": 1,
+                  "type": "array"
+                }
+              ]
+            }
+          },
+          "required": [
+            "model",
+            "questions",
+            "state"
+          ],
+          "type": "object"
+        }
+      }
+    },
     "POST /video/complete": {
       "operation_id": "completeVideo",
       "parameters": [],
@@ -5067,6 +5621,18 @@
           "type": "object"
         }
       }
+    }
+  },
+  "operation_sources": {
+    "POST /decisions": {
+      "sha256": "8c44e62316aa66b1944c6c4bfe2ce949309178131b2fb08fbd1c3d84c2acf92c",
+      "url": "https://docs.venice.ai/swagger.yaml",
+      "version": "20261215.175618"
+    },
+    "POST /systemone": {
+      "sha256": "8c44e62316aa66b1944c6c4bfe2ce949309178131b2fb08fbd1c3d84c2acf92c",
+      "url": "https://docs.venice.ai/swagger.yaml",
+      "version": "20261215.175618"
     }
   },
   "source": {

@@ -261,6 +261,30 @@
         }
       }
     },
+    "POST /decisions": {
+      "consumers": [
+        "cli:decision"
+      ],
+      "model_catalog_constraints": {},
+      "parameters": {
+        "implemented": [],
+        "intentional_omissions": {
+          "header:Accept-Encoding": "The CLI uses the standard urllib transport without explicit compression negotiation."
+        }
+      },
+      "request_bodies": {
+        "application/json": {
+          "implemented": [
+            "assets",
+            "images",
+            "model",
+            "questions",
+            "state"
+          ],
+          "intentional_omissions": {}
+        }
+      }
+    },
     "POST /embeddings": {
       "consumers": [
         "cli:embed",
@@ -510,6 +534,30 @@
             "venice_parameters": "Not exposed by the curated one-shot Responses command.",
             "web_search": "Not exposed by the curated one-shot Responses command."
           }
+        }
+      }
+    },
+    "POST /systemone": {
+      "consumers": [
+        "cli:decision"
+      ],
+      "model_catalog_constraints": {},
+      "parameters": {
+        "implemented": [],
+        "intentional_omissions": {
+          "header:Accept-Encoding": "The CLI uses the standard urllib transport without explicit compression negotiation."
+        }
+      },
+      "request_bodies": {
+        "application/json": {
+          "implemented": [
+            "assets",
+            "images",
+            "model",
+            "questions",
+            "state"
+          ],
+          "intentional_omissions": {}
         }
       }
     },

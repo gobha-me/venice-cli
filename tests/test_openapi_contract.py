@@ -43,7 +43,7 @@ class CommittedInventoryTests(unittest.TestCase):
 
     def test_manifest_completely_classifies_the_locked_contract(self):
         self.assertEqual(contract.validate_manifest(self.lock, self.manifest), [])
-        self.assertEqual(len(self.lock["implemented_operations"]), 20)
+        self.assertEqual(len(self.lock["implemented_operations"]), 22)
         self.assertIn("POST /responses", self.lock["implemented_operations"])
         self.assertIn("POST /audio/transcriptions", self.lock["implemented_operations"])
         self.assertIn("POST /video/transcriptions",
@@ -114,10 +114,15 @@ class CommittedInventoryTests(unittest.TestCase):
                 continue
             surfaces = {consumer.split(":", 1)[0] for consumer in entry["consumers"]}
             self.assertIn("cli", surfaces, key)
-            # #329 is an explicitly CLI-only upload, not a model-facing tool.
-            # Retain all existing MCP/agent parity checks for model-facing media.
-            if key == "POST /audio/transcriptions":
-                self.assertEqual(entry["consumers"], ["cli:transcribe"])
+            # Explicit CLI-only surfaces are not model-facing tool contracts.
+            # All other paid media keeps its existing parity checks.
+            cli_only = {
+                "POST /audio/transcriptions": "cli:transcribe",
+                "POST /decisions": "cli:decision",
+                "POST /systemone": "cli:decision",
+            }
+            if key in cli_only:
+                self.assertEqual(entry["consumers"], [cli_only[key]])
                 continue
             self.assertIn("mcp", surfaces, key)
             self.assertIn("agent", surfaces, key)

@@ -1176,6 +1176,67 @@ venice chat --mcp fs "Summarize the TODOs across the source files."
 - Works the same in [interactive mode](#interactive-mode) — servers stay attached for
   the whole session and are torn down on exit.
 
+## Typed decisions
+
+Use `venice decision` to evaluate one state against independent typed questions.
+For example, an editorial tool can score whether a gameplay clue is supported
+by the observed evidence without parsing free-form model text:
+
+```json
+{
+  "model": "jev-latest",
+  "state": {"clue": "The western siding is flooded", "source": "survey report"},
+  "questions": {
+    "supported": {"type": "noul", "instructions": "Does the source support the clue?"},
+    "readiness": {"type": "score", "instructions": "Rate evidential clarity",
+                  "criteria": ["unclear", "plausible", "directly supported"]}
+  }
+}
+```
+
+Save that as a JSON file, then run:
+
+```sh
+venice decision clue-review.json --dry-run --json
+venice decision clue-review.json --yes --json
+venice decision - --system-one --yes --json < clue-review.json
+```
+
+- `noul` returns a yes/no probability; `choice` takes a nonempty
+  option-to-description map and returns a highest-probability option
+  (ties allowed) and its distribution. `score` takes an ordered list of rubric
+  labels and returns a zero-based, probability-weighted score and distribution
+  over those same levels. The response checks allow 0.001 absolute rounding
+  error in the probability sum and 0.001 times the top level in the score.
+  Each question has `instructions` and is evaluated against the same `state`.
+  Both fields accept text or structured JSON. These are model judgments,
+  not proof that a clue or inference is correct.
+- The optional `images` array accepts up to four inline base64 PNG/JPEG data
+  URLs or `{"content_type": "...", "base64": "..."}` objects. Named `assets`
+  use `{"data_base64": "...", "format": "png"}` and require the documented
+  `jev-latest` model. The CLI accepts a JSON file or stdin up to 16 MiB and
+  does not fetch remote image URLs.
+- `--dry-run` validates locally before reading credentials or contacting
+  Venice; it only shows shape information, not state, instructions or image
+  content. `--system-one` selects the compatibility endpoint explicitly.
+  The CLI does not retry or fall back to the other endpoint.
+- `--json` on a successful live call archives the validated vendor response,
+  including answers, distributions, token usage and any extra fields the
+  vendor returns. Extras can include echoed input such as inline media. An
+  unknown answer `type` means no typed judgment, even if the answer carries
+  fields from a known type. Plain text displays `no typed judgment` for it.
+- When inline images or named assets are submitted, diagnostics retain the
+  HTTP status when available and describe failures locally. Response details,
+  including allowlisted headers and token usage, are omitted from stderr and
+  traces. Traces mask submitted media in the request copy and apply the usual
+  credential and media redaction to the remaining fields. Calls without
+  inline media retain the usual diagnostics and allowlisted response metadata.
+- Both endpoints are beta. A live request may be charged. Interactive use
+  asks for confirmation; non-interactive use requires `--yes`. There is no
+  supported bearer-auth preflight cost quote, so a live call with
+  `--max-spend` fails closed. This command is not an agent or MCP tool; a
+  session cannot invoke it through those tool registries.
+
 ## Embeddings
 
 Turn text into embedding vectors with a Venice embedding model (`/embeddings`,
@@ -2417,6 +2478,7 @@ prevent saving the session and API trace.
 | `venice login [--embed]` | store the Venice API key (interactive, hidden, mode 0600); `--embed` stores the embed-backend key in the secret store instead |
 | `venice secret set/ls/rm NAME` | manage named secrets in `~/.config/venice/secrets.json` (0600); values never printed, `ls` shows lengths only |
 | `venice responses PROMPT [--model ID --image PATH --reasoning-effort LEVEL --max-output-tokens N --stream --json]` | OpenAI-format Responses API, typed text/image inputs and full JSON |
+| `venice decision FILE [--system-one --dry-run --yes --json]` | typed decisions over JSON state; pass `-` for stdin |
 | `venice transcribe FILE [--model ID --timestamps --language en --format json\|text --yes]` | transcribe local audio (25 MiB client cap); optional JSON, `-o`, dry run, and fail-closed spend cap |
 | `venice balance [--verbose\|--json\|--min N]` | current USD + DIEM balance |
 | `venice models [--type T] [--detail] [SLUG]` | browse the catalog |

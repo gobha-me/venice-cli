@@ -130,3 +130,21 @@ Single-edit IDs are passed through; multi-edit validates the live inpaint
 catalog and constraints, so there is no hardcoded CLI/model list to edit.
 Reviewed via the failing live check before refreshing. The normalized
 snapshot now passes offline and live checks; no checker changes.
+
+## 2026-12-15 (decision command)
+
+The two decision routes are classified as `cli:decision` only. They share
+one request contract; both are beta. The locked operation schemas for these
+two routes come from public Swagger version `20261215.175618` (see
+`operation_sources`); the earlier inventory and all other tracked operation
+schemas retain their existing source pin. Unrelated image and video drift
+reported against the December 8 baseline is not accepted by this patch.
+A future full, reviewed refresh may replace these per-operation pins.
+The [Decisions guide](https://docs.venice.ai/guides/features/decisions.md)
+also specifies the zero-based rubric and its probability-weighted result.
+
+Only unauthenticated documentation was fetched. The decision wiring and
+responses were verified with the loopback fake API; no paid inference was run.
+The documented x402 price range is not a bearer-auth quote, so decisions are
+not added to the model-facing tool registries. On the CLI, dry-run sends no
+requests, and an explicit spend cap refuses the live call.
