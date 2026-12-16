@@ -765,7 +765,15 @@ def _run_agent(args, oai, openai, client, models, model, kwargs) -> Optional[int
                 final_emitter=_capture_final if args.json else None,
                 models=models,
             )
-            if args.json and result == 0:
+            if args.json and ledger.malformed_tool_calls:
+                _finish(ledger, t0, quiet=True)
+                usage = ledger.to_dict()
+                json.dump(_response_meta.attach_usage({
+                    "final": None, "usage": usage, "venice_parameters": None,
+                    "error": _agent.MALFORMED_TOOL_CALL_ERROR,
+                }, usage), sys.stdout, indent=2, default=str, allow_nan=False)
+                sys.stdout.write("\n")
+            elif args.json and result == 0:
                 if len(final_response) != 1:
                     print("chat: final response was not captured", file=sys.stderr)
                     return 2

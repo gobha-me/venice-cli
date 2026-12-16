@@ -1079,6 +1079,17 @@ class TestChatUsageSurface(unittest.TestCase):
         self.assertGreaterEqual(doc["usage"]["elapsed_seconds"], 0)
         self.assertNotRegex(self._err, r"chat: .*wall")
 
+    def test_malformed_tool_markup_json_reports_usage(self):
+        rc, _, calls = self._run(
+            _args(message="hi", tools=True, stream=False, json=True),
+            [FakeToolCompletion("<\uff5cDSML\uff5c calls>", tool_calls=[])],
+        )
+        self.assertEqual(rc, 2)
+        self.assertEqual(len(calls), 1)
+        doc = json.loads(self._out.getvalue())
+        self.assertEqual(doc["usage"]["malformed_tool_calls"], 1)
+        self.assertIn("error", doc)
+
     def test_json_envelope_uses_null_for_absent_venice_parameters(self):
         with self._stub_tool():
             rc, _f, _c = self._run(

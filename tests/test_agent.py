@@ -439,6 +439,60 @@ class TestRunLoopBudget(unittest.TestCase):
         self.assertEqual(calls[-1]["tool_choice"], "none")  # forced final answer
 
 
+class TestTextToolMarkup(unittest.TestCase):
+    # Reproduce the three cited probe shapes with inert arguments, not the
+    # recorded shell payloads. All three have an empty structured call array.
+    def test_probe_shapes_are_flagged_without_dispatch(self):
+        for run, name, parameters in (
+            ("T3-A-1-r1", "run", [("command", "python -m unittest")]),
+            ("T5-A-1-r1", "read_file", [("path", "example.py")]),
+            ("T9-B-1-r2", "run", [("command", "example"), ("timeout", "300")]),
+        ):
+            with self.subTest(run=run):
+                tag = "\uff5cDSML\uff5c"
+                content = f'\n\n<{tag} calls>\n<{tag} invoke name="{name}">\n'
+                content += ''.join(
+                    f'<{tag} parameter name="{k}" string="true">{v}</{tag} parameter>\n'
+                    for k, v in parameters
+                )
+                content += f'</{tag} invoke>\n</{tag} calls>'
+                self._assert_rejected(content, name, forced=False)
+                self._assert_rejected(content, name, forced=True)
+
+    def _assert_rejected(self, content, name, *, forced):
+        impl = mock.Mock(return_value={"status": "ok"})
+        seq = [FakeToolCompletion(content, tool_calls=[])]
+        if forced:
+            seq.insert(0, FakeToolCompletion(tool_calls=[_FnCall("c", name, "{}")]))
+        fake, calls = _fake_oai(seq)
+        ledger = _agent.CostLedger()
+        messages = [{"role": "user", "content": "go"}]
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = _agent.run_loop(
+                fake, "m", messages, {}, [_tool(name, impl)],
+                max_tool_calls=1 if forced else 25, yes=True, json_out=False,
+                ledger=ledger,
+            )
+        self.assertEqual(rc, 2)
+        self.assertEqual(impl.call_count, int(forced))
+        self.assertEqual(len(calls), 1 + int(forced))
+        self.assertIn("not executed", err.getvalue())
+        self.assertNotIn(content, out.getvalue())
+        self.assertEqual(ledger.to_dict()["malformed_tool_calls"], 1)
+        self.assertEqual(messages[-1]["role"], "user")
+        self.assertIn("structured", messages[-1]["content"])
+
+    def test_similar_markup_and_plain_description(self):
+        self._assert_rejected('<tool_call>{"name":"t"}</tool_call>', "t", forced=False)
+        rc, _, err = TestRunLoopBudget()._run(
+            [FakeToolCompletion("The tag <tool_call> is a markup example.")],
+            max_tool_calls=25,
+        )
+        self.assertEqual(rc, 0)
+        self.assertNotIn("not executed", err.getvalue())
+
+
 class TestCostLedger(unittest.TestCase):
     """The #66 session spend ledger."""
 
