@@ -503,9 +503,9 @@ minutes, not seconds, so it polls less often and waits longer by default
 `default`-trait video model. Duration, resolution, and aspect ratio are checked
 against that selected model's live catalog constraints before the quote;
 media-input support also varies by model.
-This includes `--aspect-ratio 2:1` and `--resolution 768p` when the selected
-model advertises them. Prompts and negative prompts accept up to 32,000
-characters each. `--image-strength` sets model-dependent image conditioning
+Use `--duration 60s`, `--aspect-ratio 2:1`, or `--resolution 768p` when the
+selected model advertises the value. Prompts and negative prompts accept up to
+52,000 characters each. `--image-strength` sets model-dependent image conditioning
 strength from 0 to 1; it is sent only to the queue, alongside `--image` when
 needed by the model.
 

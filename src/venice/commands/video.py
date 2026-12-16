@@ -66,7 +66,7 @@ ELEMENTS_MAX = 4
 ELEMENT_REF_IMAGE_MAX = 3
 
 DEFAULT_VIDEO_DURATION = "5s"
-MAX_PROMPT = 32000
+MAX_PROMPT = 52000
 
 
 def register(subparsers) -> None:

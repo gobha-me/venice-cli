@@ -347,7 +347,7 @@ class RequestBehavior(VideoFixture):
         self.assertEqual(video.job_body("m", "q"), {"model": "m", "queue_id": "q"})
 
     def test_queue_validation_boundaries_and_messages(self):
-        video.validate_queue_options("x" * 32000, "y" * 32000, 0)
+        video.validate_queue_options("x" * 52000, "y" * 52000, 0)
         video.validate_queue_options("p", "", 1)
         for prompt in (None, 2, "", " \t\n"):
             with (
@@ -356,9 +356,9 @@ class RequestBehavior(VideoFixture):
             ):
                 video.validate_queue_options(prompt)
         cases = [
-            (("x" * 32001,), "^prompt exceeds 32000 chars$"),
+            (("x" * 52001,), "^prompt exceeds 52000 chars$"),
             (("p", 12), "^negative_prompt must be a string$"),
-            (("p", "x" * 32001), "^negative_prompt exceeds 32000 chars$"),
+            (("p", "x" * 52001), "^negative_prompt exceeds 52000 chars$"),
             (("p", None, -0.001), "^image_strength must be between 0 and 1$"),
             (("p", None, 1.001), "^image_strength must be between 0 and 1$"),
         ]
@@ -909,7 +909,7 @@ class GenerationBehavior(VideoFixture):
 
     def test_bad_prompt_stops_before_any_http(self):
         calls = self.http()
-        for prompt in (None, "", "  ", "x" * 32001):
+        for prompt in (None, "", "  ", "x" * 52001):
             args = self.args()
             args.prompt = prompt
             with self.subTest(prompt_length=len(prompt or "")):

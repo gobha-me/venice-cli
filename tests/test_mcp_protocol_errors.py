@@ -114,10 +114,10 @@ class TestMcpProtocolErrors(unittest.TestCase):
                         self.assertTrue(text.startswith("Error executing tool venice_chat: 1 validation error"))
                         self.assertIn(expected, text)
                         self.assert_clean_payload(text)
-                result = await cli.call_tool("venice_video", {"prompt": "x" * 32001})
+                result = await cli.call_tool("venice_video", {"prompt": "x" * 52001})
                 self.assertFalse(result.is_error)  # domain error uses the stable JSON envelope
                 text = result.content[0].text
-                self.assertEqual(json.loads(text), {"status": "error", "message": "video: prompt exceeds 32000 chars"})
+                self.assertEqual(json.loads(text), {"status": "error", "message": "video: prompt exceeds 52000 chars"})
                 self.assert_clean_payload(text)
                 listed = await cli.list_tools()
                 self.assertIn("venice_chat", {tool.name for tool in listed.tools})

@@ -1769,7 +1769,6 @@
                 "flux-3-1-image-edit",
                 "flux-3-1-image-fast-edit",
                 "flux-3-image-edit",
-                "gpt-image-1-5-edit",
                 "gpt-image-2-5-flare-edit",
                 "gpt-image-2-5-sunburst-edit",
                 "gpt-image-2-6-flare-edit",
@@ -1883,7 +1882,6 @@
                 "flux-3-1-image-edit",
                 "flux-3-1-image-fast-edit",
                 "flux-3-image-edit",
-                "gpt-image-1-5-edit",
                 "gpt-image-2-5-flare-edit",
                 "gpt-image-2-5-sunburst-edit",
                 "gpt-image-2-6-flare-edit",
@@ -2161,7 +2159,6 @@
                 "flux-3-1-image-edit",
                 "flux-3-1-image-fast-edit",
                 "flux-3-image-edit",
-                "gpt-image-1-5-edit",
                 "gpt-image-2-5-flare-edit",
                 "gpt-image-2-5-sunburst-edit",
                 "gpt-image-2-6-flare-edit",
@@ -2273,7 +2270,6 @@
                 "flux-3-1-image-edit",
                 "flux-3-1-image-fast-edit",
                 "flux-3-image-edit",
-                "gpt-image-1-5-edit",
                 "gpt-image-2-5-flare-edit",
                 "gpt-image-2-5-sunburst-edit",
                 "gpt-image-2-6-flare-edit",
@@ -4606,6 +4602,7 @@
                 "45s",
                 "4s",
                 "5s",
+                "60s",
                 "6s",
                 "7s",
                 "8s",
@@ -4669,7 +4666,19 @@
                     "type": "string"
                   },
                   "ref_name": {
-                    "type": "string"
+                    "anyOf": [
+                      {
+                        "enum": [
+                          ""
+                        ],
+                        "type": "string"
+                      },
+                      {
+                        "maxLength": 64,
+                        "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                        "type": "string"
+                      }
+                    ]
                   },
                   "type": {
                     "enum": [
@@ -4719,7 +4728,7 @@
               "type": "string"
             },
             "negative_prompt": {
-              "maxLength": 32000,
+              "maxLength": 52000,
               "type": "string"
             },
             "noise": {
@@ -4744,7 +4753,7 @@
               "type": "string"
             },
             "prompt": {
-              "maxLength": 32000,
+              "maxLength": 52000,
               "minLength": 1,
               "type": "string"
             },
@@ -4855,7 +4864,19 @@
                     "type": "string"
                   },
                   "ref_name": {
-                    "type": "string"
+                    "anyOf": [
+                      {
+                        "enum": [
+                          ""
+                        ],
+                        "type": "string"
+                      },
+                      {
+                        "maxLength": 64,
+                        "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                        "type": "string"
+                      }
+                    ]
                   },
                   "video_url": {
                     "type": "string"
@@ -4961,6 +4982,7 @@
                 "45s",
                 "4s",
                 "5s",
+                "60s",
                 "6s",
                 "7s",
                 "8s",
@@ -4978,6 +5000,11 @@
             },
             "image_url": {
               "type": "string"
+            },
+            "input_duration": {
+              "maximum": 30,
+              "minimum": 0,
+              "type": "number"
             },
             "model": {
               "type": "string"
@@ -5070,8 +5097,8 @@
     }
   },
   "source": {
-    "sha256": "ae9e89930f3afe91bdd1dc14cddf8dd8b6366c1c917bb9f06e017a7e1c0f4424",
+    "sha256": "09a1bf98b96c6f9bbf87e1d35b842f29586929c8701e36e37746753bfcfa7973",
     "url": "https://docs.venice.ai/swagger.yaml",
-    "version": "20261208.210232"
+    "version": "20261216.001322"
   }
 }

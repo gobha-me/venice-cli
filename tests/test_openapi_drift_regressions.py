@@ -308,7 +308,7 @@ class TestCommittedLockCarriesIssue247(unittest.TestCase):
 
     def test_video_prompt_limits_match_code(self):
         props = self._props("POST /video/queue")
-        self.assertEqual(props["prompt"]["maxLength"], 32000)
+        self.assertEqual(props["prompt"]["maxLength"], 52000)
         self.assertEqual(video.MAX_PROMPT, props["prompt"]["maxLength"])
         self.assertEqual(video.MAX_PROMPT, props["negative_prompt"]["maxLength"])
         agent = _agent._VIDEO_SCHEMA["properties"]
@@ -633,17 +633,31 @@ class TestVideoPromptBoundaryCli(_Hermetic):
     def _video(self, prompt, *flags):
         return self.venice("video", prompt, *flags, "--yes", "--no-balance", "--background")
 
+    def test_60_second_duration_requires_catalog_support_before_quote(self):
+        self.assertEqual(self._video("koi", "--duration", "60s"), 2)
+        self.assertEqual(self.api.bodies("/video/quote"), [])
+        self.assertEqual(self.api.bodies("/video/queue"), [])
+
+        models = _catalog("video")["data"]
+        models[0]["model_spec"]["constraints"]["durations"].append("60s")
+        with mock.patch.object(video._models, "catalog", return_value=models):
+            self.assertEqual(self._video("koi", "--duration", "60s"), 0, self.stderr)
+        quote = self.api.only("/video/quote")
+        self.assertEqual(quote["duration"], "60s")
+        self.assertNotIn("input_duration", quote)
+        self.assertEqual(self.api.only("/video/queue")["duration"], "60s")
+
     def test_exactly_at_limit_is_sent_unchanged(self):
         # Multi-byte so a byte-length check (or a truncation) would show up.
         prompt = "é" * (video.MAX_PROMPT - 1) + "z"
-        self.assertEqual(len(prompt), 32000)
+        self.assertEqual(len(prompt), 52000)
         self.assertEqual(self._video(prompt), 0, self.stderr)
         self.assertEqual(self.api.only("/video/queue")["prompt"], prompt)
         self.assertNotIn("prompt", self.api.only("/video/quote"))
 
     def test_one_over_limit_is_rejected_before_any_http(self):
-        self.assertEqual(self._video("p" * 32001), 2)
-        self.assertIn("prompt exceeds 32000 chars", self.stderr)
+        self.assertEqual(self._video("p" * 52001), 2)
+        self.assertIn("prompt exceeds 52000 chars", self.stderr)
         self.assertEqual(self.api.requests, [])
 
     def test_empty_and_blank_prompts_are_rejected_before_any_http(self):
@@ -655,21 +669,21 @@ class TestVideoPromptBoundaryCli(_Hermetic):
                 self.assertEqual(self.api.requests, [])
 
     def test_negative_prompt_shares_the_limit(self):
-        ok = "n" * 32000
+        ok = "n" * 52000
         self.assertEqual(self._video("koi", "--negative-prompt", ok), 0, self.stderr)
         self.assertEqual(self.api.only("/video/queue")["negative_prompt"], ok)
         self.api.requests.clear()
         self.assertEqual(self._video("koi", "--negative-prompt", ok + "n"), 2)
-        self.assertIn("negative_prompt exceeds 32000 chars", self.stderr)
+        self.assertIn("negative_prompt exceeds 52000 chars", self.stderr)
         self.assertEqual(self.api.requests, [])
 
     def test_builder_refuses_what_the_cli_refuses(self):
         # A future caller that skips the pre-flight must still not build a body.
-        self.assertEqual(video.queue_body("m", "p" * 32000, {}, {})["prompt"], "p" * 32000)
+        self.assertEqual(video.queue_body("m", "p" * 52000, {}, {})["prompt"], "p" * 52000)
         for kwargs, message in (
-            ({"prompt": "p" * 32001}, "prompt exceeds"),
+            ({"prompt": "p" * 52001}, "prompt exceeds"),
             ({"prompt": ""}, "prompt is required"),
-            ({"prompt": "p", "negative_prompt": "n" * 32001}, "negative_prompt exceeds"),
+            ({"prompt": "p", "negative_prompt": "n" * 52001}, "negative_prompt exceeds"),
             ({"prompt": "p", "image_strength": 1.01}, "between 0 and 1"),
             ({"prompt": "p", "image_strength": True}, "finite number"),
             ({"prompt": "p", "image_strength": float("nan")}, "finite"),
@@ -743,19 +757,19 @@ class TestToolImplSurfaces(_Hermetic):
                 self.assertEqual(self.api.requests, [])
 
     def test_prompt_boundaries(self):
-        prompt = "q" * 32000
+        prompt = "q" * 52000
         res = _mcp.video_tool(self.client(), prompt, confirm=True, background=True)
         self.assertEqual(res["status"], "queued", res)
         self.assertEqual(self.api.only("/video/queue")["prompt"], prompt)
-        for bad in ("q" * 32001, "", "   "):
+        for bad in ("q" * 52001, "", "   "):
             with self.subTest(length=len(bad)):
                 self.api.requests.clear()
                 res = _mcp.video_tool(self.client(), bad, confirm=True, background=True)
                 self.assertEqual(res["status"], "error", res)
                 self.assertEqual(self.api.requests, [])
-        res = _mcp.video_tool(self.client(), "koi", negative_prompt="n" * 32001,
+        res = _mcp.video_tool(self.client(), "koi", negative_prompt="n" * 52001,
                               confirm=True, background=True)
-        self.assertIn("negative_prompt exceeds 32000", res["message"])
+        self.assertIn("negative_prompt exceeds 52000", res["message"])
 
     def test_unconfirmed_call_validates_but_does_not_queue(self):
         res = _mcp.video_tool(self.client(), "koi", image_strength=0.3)
@@ -821,8 +835,8 @@ class TestAgentToolSurface(_Hermetic):
     def test_model_supplied_out_of_range_values_never_spend(self):
         tools = self._tools()
         for args in ({"prompt": "koi", "image_strength": 7},
-                     {"prompt": "k" * 32001},
-                     {"prompt": "koi", "negative_prompt": "n" * 32001}):
+                     {"prompt": "k" * 52001},
+                     {"prompt": "koi", "negative_prompt": "n" * 52001}):
             with self.subTest(args={k: str(v)[:12] for k, v in args.items()}):
                 self.api.requests.clear()
                 res = tools["venice_video"].invoke(dict(args, background=True),
