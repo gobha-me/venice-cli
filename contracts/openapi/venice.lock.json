@@ -1769,7 +1769,6 @@
                 "flux-3-1-image-edit",
                 "flux-3-1-image-fast-edit",
                 "flux-3-image-edit",
-                "gpt-image-1-5-edit",
                 "gpt-image-2-5-flare-edit",
                 "gpt-image-2-5-sunburst-edit",
                 "gpt-image-2-6-flare-edit",
@@ -1883,7 +1882,6 @@
                 "flux-3-1-image-edit",
                 "flux-3-1-image-fast-edit",
                 "flux-3-image-edit",
-                "gpt-image-1-5-edit",
                 "gpt-image-2-5-flare-edit",
                 "gpt-image-2-5-sunburst-edit",
                 "gpt-image-2-6-flare-edit",
@@ -2161,7 +2159,6 @@
                 "flux-3-1-image-edit",
                 "flux-3-1-image-fast-edit",
                 "flux-3-image-edit",
-                "gpt-image-1-5-edit",
                 "gpt-image-2-5-flare-edit",
                 "gpt-image-2-5-sunburst-edit",
                 "gpt-image-2-6-flare-edit",
@@ -2273,7 +2270,6 @@
                 "flux-3-1-image-edit",
                 "flux-3-1-image-fast-edit",
                 "flux-3-image-edit",
-                "gpt-image-1-5-edit",
                 "gpt-image-2-5-flare-edit",
                 "gpt-image-2-5-sunburst-edit",
                 "gpt-image-2-6-flare-edit",
@@ -4669,7 +4665,19 @@
                     "type": "string"
                   },
                   "ref_name": {
-                    "type": "string"
+                    "anyOf": [
+                      {
+                        "enum": [
+                          ""
+                        ],
+                        "type": "string"
+                      },
+                      {
+                        "maxLength": 64,
+                        "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                        "type": "string"
+                      }
+                    ]
                   },
                   "type": {
                     "enum": [
@@ -4855,7 +4863,19 @@
                     "type": "string"
                   },
                   "ref_name": {
-                    "type": "string"
+                    "anyOf": [
+                      {
+                        "enum": [
+                          ""
+                        ],
+                        "type": "string"
+                      },
+                      {
+                        "maxLength": 64,
+                        "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                        "type": "string"
+                      }
+                    ]
                   },
                   "video_url": {
                     "type": "string"
@@ -5070,8 +5090,8 @@
     }
   },
   "source": {
-    "sha256": "ae9e89930f3afe91bdd1dc14cddf8dd8b6366c1c917bb9f06e017a7e1c0f4424",
+    "sha256": "32bd9e0a3c3bcc97d4adf6d9369f11e94a5616371fbb2702188ff8f5ef0d71b0",
     "url": "https://docs.venice.ai/swagger.yaml",
-    "version": "20261208.210232"
+    "version": "20261214.203846"
   }
 }

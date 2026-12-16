@@ -17,6 +17,21 @@ PYTHONPATH=src python scripts/mcp_surface.py contracts/openapi/mcp-surface.json
 The generator uses a placeholder client and never calls a Venice tool. The
 snapshot comparison runs in `tests/test_mcp_surface.py`.
 
+## 2026-12-14 (203846 snapshot)
+
+The [scheduled OpenAPI drift report](https://github.com/gobha-me/venice-cli/actions/runs/49482231532)
+records eight implemented-operation differences from `20261208.210232`.
+The lock update reproduces the normalized report offline.
+
+- Both image-edit operations drop `gpt-image-1-5-edit` from the `modelId`
+  enum for JSON and multipart. Single-image JSON sends the `model` string.
+  Multi-image JSON validates `modelId` against the inpaint catalog before
+  dispatch. Multipart remains outside the CLI's supported request formats.
+- Structured video image and video references accept an optional `ref_name`
+  of `""` or 1–64 ASCII letters, digits, underscores, or hyphens. The CLI
+  and tools send flat reference URL arrays. Structured references remain
+  intentional omissions.
+
 ## 2026-12-08 (December upstream drift)
 
 Reviewed public Swagger version `20261207.151404`, SHA-256

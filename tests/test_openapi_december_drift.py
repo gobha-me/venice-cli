@@ -4,6 +4,7 @@ import contextlib
 import io
 import json
 import unittest
+from unittest.mock import patch
 
 from tests.test_openapi_contract import LOCK_PATH, MANIFEST_PATH
 from venice import userconfig
@@ -87,3 +88,57 @@ class DecemberContractTests(unittest.TestCase):
                 self.assertFalse(fields & set(schema.get("required", [])))
                 self.assertTrue(fields <= set(declared["intentional_omissions"]))
                 self.assertFalse(fields & set(declared["implemented"]))
+
+    def test_image_edit_model_removal_respects_each_request_route(self):
+        retired_model = "gpt-image-1-5-edit"
+        available_model = "nano-banana-3-edit"
+        for op in ("POST /image/edit", "POST /image/multi-edit"):
+            for media_type, body in self.ops[op]["request_bodies"].items():
+                with self.subTest(operation=op, media_type=media_type):
+                    model_ids = body["properties"]["modelId"]["enum"]
+                    self.assertNotIn(retired_model, model_ids)
+                    self.assertIn(available_model, model_ids)
+
+        parser = argparse.ArgumentParser()
+        image_edit.register(parser.add_subparsers(dest="command"))
+        args = parser.parse_args(["image-edit", "--prompt", "edit", "--model", "catalog-model"])
+        endpoint, body = image_edit._build_body(args, "source", [])
+        self.assertEqual(endpoint, "/image/edit")
+        self.assertEqual(body["model"], "catalog-model")
+        self.assertNotIn("modelId", body)
+
+        catalog = [{
+            "id": available_model,
+            "model_spec": {"constraints": {"combineImages": True, "maxInputImages": 2}},
+        }]
+        with patch.object(image_edit._models, "catalog", return_value=catalog):
+            with self.assertRaisesRegex(ValueError, "unknown inpaint model"):
+                image_edit.resolve_multi_edit_model(object(), retired_model, 2)
+            args.model = image_edit.resolve_multi_edit_model(object(), available_model, 2)
+        endpoint, body = image_edit._build_body(args, "source", ["layer"])
+        self.assertEqual(endpoint, "/image/multi-edit")
+        self.assertEqual(body["modelId"], available_model)
+
+    def test_video_named_reference_constraints_leave_flat_media_available(self):
+        schema = self.ops["POST /video/queue"]["request_bodies"]["application/json"]
+        args = argparse.Namespace(
+            reference_image=["https://example.test/image.png"],
+            reference_video=["https://example.test/video.mp4"],
+        )
+        _, media, rc = video._collect_media(args)
+        self.assertIsNone(rc)
+        body = video.queue_body("video-model", "prompt", {}, media)
+        for kind in ("image", "video"):
+            with self.subTest(kind=kind):
+                named = f"{kind}_references"
+                item = schema["properties"][named]["items"]
+                self.assertNotIn("ref_name", item["required"])
+                self.assertEqual(item["properties"]["ref_name"], {
+                    "anyOf": [
+                        {"enum": [""], "type": "string"},
+                        {"maxLength": 64, "pattern": "^[A-Za-z0-9_-]{1,64}$", "type": "string"},
+                    ],
+                })
+                self.assertNotIn(named, body)
+                flat = f"reference_{kind}_urls"
+                self.assertEqual(body[flat], getattr(args, f"reference_{kind}"))
