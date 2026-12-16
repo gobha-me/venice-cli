@@ -632,6 +632,7 @@
             "enhancement_model": "Enhancement-only controls are outside the curated video surface.",
             "hdr": "HDR selection is not exposed by the curated video commands.",
             "image_url": "The existing quote request does not transmit a start image; it remains supplied at queue time.",
+            "input_duration": "The curated quote request has no separate input clip duration control.",
             "slowdown_factor": "Enhancement-only controls are outside the curated video surface.",
             "target_fps": "Enhancement-only controls are outside the curated video surface.",
             "upscale_factor": "Enhancement-only controls are outside the curated video surface."

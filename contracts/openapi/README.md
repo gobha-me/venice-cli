@@ -17,6 +17,15 @@ PYTHONPATH=src python scripts/mcp_surface.py contracts/openapi/mcp-surface.json
 The generator uses a placeholder client and never calls a Venice tool. The
 snapshot comparison runs in `tests/test_mcp_surface.py`.
 
+## 2026-12-16 (001322 snapshot)
+
+The [repair-branch drift report](https://github.com/gobha-me/venice-cli/actions/runs/49842636332)
+records five further video changes. Queue prompts and negative prompts accept
+up to 52,000 characters. CLI, MCP and agent callers share that validation.
+Queue and quote accept `60s` when the selected video model advertises it.
+The optional quote-only `input_duration` (0–30 seconds) remains outside the
+curated request.
+
 ## 2026-12-14 (203846 snapshot)
 
 The [scheduled OpenAPI drift report](https://github.com/gobha-me/venice-cli/actions/runs/49482231532)

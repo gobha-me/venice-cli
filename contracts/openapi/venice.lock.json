@@ -4602,6 +4602,7 @@
                 "45s",
                 "4s",
                 "5s",
+                "60s",
                 "6s",
                 "7s",
                 "8s",
@@ -4727,7 +4728,7 @@
               "type": "string"
             },
             "negative_prompt": {
-              "maxLength": 32000,
+              "maxLength": 52000,
               "type": "string"
             },
             "noise": {
@@ -4752,7 +4753,7 @@
               "type": "string"
             },
             "prompt": {
-              "maxLength": 32000,
+              "maxLength": 52000,
               "minLength": 1,
               "type": "string"
             },
@@ -4981,6 +4982,7 @@
                 "45s",
                 "4s",
                 "5s",
+                "60s",
                 "6s",
                 "7s",
                 "8s",
@@ -4998,6 +5000,11 @@
             },
             "image_url": {
               "type": "string"
+            },
+            "input_duration": {
+              "maximum": 30,
+              "minimum": 0,
+              "type": "number"
             },
             "model": {
               "type": "string"
@@ -5090,8 +5097,8 @@
     }
   },
   "source": {
-    "sha256": "32bd9e0a3c3bcc97d4adf6d9369f11e94a5616371fbb2702188ff8f5ef0d71b0",
+    "sha256": "09a1bf98b96c6f9bbf87e1d35b842f29586929c8701e36e37746753bfcfa7973",
     "url": "https://docs.venice.ai/swagger.yaml",
-    "version": "20261214.203846"
+    "version": "20261216.001322"
   }
 }

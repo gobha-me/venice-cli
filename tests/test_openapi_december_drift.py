@@ -89,6 +89,20 @@ class DecemberContractTests(unittest.TestCase):
                 self.assertTrue(fields <= set(declared["intentional_omissions"]))
                 self.assertFalse(fields & set(declared["implemented"]))
 
+    def test_video_60_second_duration_and_optional_quote_input_duration(self):
+        for route in ("queue", "quote"):
+            with self.subTest(route=route):
+                body = self.ops[f"POST /video/{route}"]["request_bodies"]["application/json"]
+                self.assertIn("60s", body["properties"]["duration"]["enum"])
+
+        quote = self.ops["POST /video/quote"]["request_bodies"]["application/json"]
+        self.assertEqual(quote["properties"]["input_duration"], {
+            "maximum": 30, "minimum": 0, "type": "number",
+        })
+        self.assertNotIn("input_duration", quote["required"])
+        declared = self.manifest["POST /video/quote"]["request_bodies"]["application/json"]
+        self.assertIn("input_duration", declared["intentional_omissions"])
+
     def test_image_edit_model_removal_respects_each_request_route(self):
         retired_model = "gpt-image-1-5-edit"
         available_model = "nano-banana-3-edit"
